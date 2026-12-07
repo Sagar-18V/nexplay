@@ -18,13 +18,13 @@ from datetime import date, datetime, timezone
 from typing import Any
 
 from sqlalchemy import BigInteger, Boolean, Date, ForeignKey, Index, Integer, MetaData, Text
-from sqlalchemy.dialects.postgresql import JSONB, TIMESTAMP
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TIMESTAMP
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from app.db.enums import (
     DiscrepancyStatus, DiscrepancyType, Gateway, LedgerAccount, LedgerEntryType,
-    PaymentMethod, PaymentStatus, ReconJobStatus, ReconRunStatus, ReconStatus,
-    RefundStatus, Role, SettlementStatus, TransactionStatus, WebhookStatus, pg_enum,
+    AgentAuditOutcome, PaymentMethod, PaymentStatus, ReconJobStatus, ReconRunStatus, ReconStatus,
+    RefundApprovalStatus, RefundStatus, Role, SettlementStatus, TransactionStatus, WebhookStatus, pg_enum,
 )
 
 
@@ -304,3 +304,87 @@ class Refund(Base):
 
     transaction: Mapped[Transaction] = relationship(back_populates="refunds")
     ledger_entries: Mapped[list[LedgerEntry]] = relationship(back_populates="refund")
+
+
+# ============================================================== agents / MCP (Alembic 0003)
+class AgentKey(Base):
+    """
+    A scoped credential for one AI agent acting for one merchant. Only a SHA-256 of the
+    secret is stored; the plaintext is shown once at creation. `keyPrefix` is the public
+    half of the key (`npk_<prefix>_<secret>`), used to find the row without a table scan.
+    Keys are revoked, never deleted, so the audit log can always name the key it refers to.
+    """
+    __tablename__ = "agent_keys"
+    __table_args__ = (
+        Index("agent_keys_keyPrefix_key", "keyPrefix", unique=True),
+        Index("agent_keys_merchantId_idx", "merchantId"),
+    )
+
+    id: Mapped[str] = pk()
+    merchant_id: Mapped[str] = mapped_column("merchantId", Text, fk("merchants.id"))
+    name: Mapped[str] = mapped_column("name", Text)
+    key_prefix: Mapped[str] = mapped_column("keyPrefix", Text)
+    key_hash: Mapped[str] = mapped_column("keyHash", Text)
+    scopes: Mapped[list[str]] = mapped_column("scopes", ARRAY(Text))
+    created_at: Mapped[datetime] = created_at()
+    last_used_at: Mapped[datetime | None] = mapped_column("lastUsedAt", TS)
+    revoked_at: Mapped[datetime | None] = mapped_column("revokedAt", TS)
+
+
+class RefundApproval(Base):
+    """
+    A refund an agent REQUESTED. Nothing reaches the gateway until a human approves it;
+    approval creates the real Refund (same over-refund check, same Celery task) in the
+    same database transaction that flips this row to APPROVED.
+    """
+    __tablename__ = "refund_approvals"
+    __table_args__ = (
+        Index("refund_approvals_merchantId_idempotencyKey_key", "merchantId", "idempotencyKey", unique=True),
+        Index("refund_approvals_refundId_key", "refundId", unique=True),
+        Index("refund_approvals_merchantId_status_idx", "merchantId", "status"),
+    )
+
+    id: Mapped[str] = pk()
+    merchant_id: Mapped[str] = mapped_column("merchantId", Text, fk("merchants.id"))
+    agent_key_id: Mapped[str] = mapped_column("agentKeyId", Text, fk("agent_keys.id"))
+    transaction_id: Mapped[str] = mapped_column("transactionId", Text, fk("transactions.id"))
+    amount: Mapped[int] = mapped_column("amount", Integer)
+    reason: Mapped[str | None] = mapped_column("reason", Text)
+    idempotency_key: Mapped[str] = mapped_column("idempotencyKey", Text)
+    status: Mapped[RefundApprovalStatus] = mapped_column(
+        "status", pg_enum(RefundApprovalStatus), default=RefundApprovalStatus.PENDING
+    )
+    refund_id: Mapped[str | None] = mapped_column("refundId", Text, fk("refunds.id"))
+    decided_by: Mapped[str | None] = mapped_column("decidedBy", Text)
+    decision_note: Mapped[str | None] = mapped_column("decisionNote", Text)
+    decided_at: Mapped[datetime | None] = mapped_column("decidedAt", TS)
+    created_at: Mapped[datetime] = created_at()
+
+
+class AgentAuditLog(Base):
+    """
+    One row per agent API call: allowed, denied or failed. Append-only (a trigger in
+    0003 rejects UPDATE and DELETE). No foreign keys on purpose: a denied call with an
+    unknown key has no merchant or key to point at, and the log must outlive anything
+    it mentions.
+    """
+    __tablename__ = "agent_audit_log"
+    __table_args__ = (
+        Index("agent_audit_log_merchantId_createdAt_idx", "merchantId", "createdAt"),
+        Index("agent_audit_log_agentKeyId_idx", "agentKeyId"),
+    )
+
+    id: Mapped[str] = pk()
+    merchant_id: Mapped[str | None] = mapped_column("merchantId", Text)
+    agent_key_id: Mapped[str | None] = mapped_column("agentKeyId", Text)
+    key_prefix: Mapped[str | None] = mapped_column("keyPrefix", Text)
+    tool: Mapped[str] = mapped_column("tool", Text)
+    scope: Mapped[str | None] = mapped_column("scope", Text)
+    args: Mapped[Any | None] = mapped_column("args", JSONB)
+    outcome: Mapped[AgentAuditOutcome] = mapped_column("outcome", pg_enum(AgentAuditOutcome))
+    http_status: Mapped[int] = mapped_column("httpStatus", Integer)
+    error: Mapped[str | None] = mapped_column("error", Text)
+    idempotency_key: Mapped[str | None] = mapped_column("idempotencyKey", Text)
+    duration_ms: Mapped[int] = mapped_column("durationMs", Integer)
+    request_id: Mapped[str | None] = mapped_column("requestId", Text)
+    created_at: Mapped[datetime] = created_at()

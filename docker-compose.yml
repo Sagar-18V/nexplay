@@ -96,5 +96,21 @@ services:
       api-py:
         condition: service_healthy
 
+  # MCP server for AI agents (opt-in: `docker compose --profile mcp up -d`). Talks to the
+  # API through the gateway with ONE agent key (create it first, see mcp-server/README.md).
+  # The MCP endpoint has no auth of its own (whoever reaches it acts with that key), so it
+  # is published on localhost only. Prefer stdio for desktop clients.
+  mcp:
+    profiles: ["mcp"]
+    build: ./mcp-server
+    environment:
+      NEXPAY_API_URL: http://gateway:8080
+      NEXPAY_AGENT_KEY: ${NEXPAY_AGENT_KEY:-}   # empty -> the server exits with instructions
+    ports:
+      - "127.0.0.1:8765:8765"
+    depends_on:
+      gateway:
+        condition: service_started
+
 volumes:
   pgdata:

@@ -109,6 +109,19 @@ class RefundStatus(StrEnum):
     FAILED = "FAILED"
 
 
+class RefundApprovalStatus(StrEnum):
+    """A refund an agent asked for: waits for a human, then becomes a real Refund (or doesn't)."""
+    PENDING = "PENDING"
+    APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
+
+
+class AgentAuditOutcome(StrEnum):
+    SUCCESS = "SUCCESS"   # tool ran (including "queued for approval")
+    DENIED = "DENIED"     # bad/revoked key, missing scope, inactive merchant, rate limited
+    ERROR = "ERROR"       # tool was allowed but the request failed (4xx validation, 5xx)
+
+
 def pg_enum(py_enum: type[StrEnum]) -> ENUM:
     """Bind to the existing PG type named after the Prisma enum (e.g. "PaymentStatus")."""
     return ENUM(

@@ -56,9 +56,9 @@ After:   React ──▶ nginx ──▶ FastAPI ──▶ SQLAlchemy ──▶ 
 ## Tests
 | Suite | What it proves | Needs |
 |---|---|---|
-| `tests/unit` (108) | JS-compatible semantics (Number, toFixed, Math.round, mulberry32), fees, routing, ledger balance, HMAC bytes vs Node, Celery retry/dead-letter/finalize policies, metrics parsing | nothing |
-| `tests/integration` (29) | models == migrated DB: tables, columns, types, FKs, enum labels, per-merchant unique indexes, at Alembic head, **autogenerate is a no-op** | `TEST_DATABASE_URL` |
-| `tests/contract` (61) | black-box HTTP behaviour == Express goldens; money invariants (one charge per intent, balanced ledger, no over-refund) under concurrency; async flows through Celery | running stack + **disposable** DB |
+| `tests/unit` (121) | JS-compatible semantics (Number, toFixed, Math.round, mulberry32), fees, routing, ledger balance, HMAC bytes vs Node, Celery retry/dead-letter/finalize policies, metrics parsing, agent key format + audit redaction | nothing |
+| `tests/integration` (35) | models == migrated DB: tables, columns, types, FKs, enum labels, per-merchant unique indexes, at Alembic head, **autogenerate is a no-op** | `TEST_DATABASE_URL` |
+| `tests/contract` (101) | black-box HTTP behaviour == Express goldens; money invariants (one charge per intent, balanced ledger, no over-refund) under concurrency; async flows through Celery; agent API (40: scopes, idempotent retries, refund approvals, audit) | running stack + **disposable** DB |
 
 ```bash
 cd api-py && pip install -r requirements-dev.txt

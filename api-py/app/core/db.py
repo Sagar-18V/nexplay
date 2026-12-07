@@ -46,3 +46,10 @@ async def get_session() -> AsyncIterator[AsyncSession]:
         raise RuntimeError("DB engine not initialised")
     async with _sessionmaker() as session:
         yield session
+
+
+def new_session() -> AsyncSession:
+    """A session outside the request's own (e.g. an audit write that must survive a rollback)."""
+    if _sessionmaker is None:
+        raise RuntimeError("DB engine not initialised")
+    return _sessionmaker()
