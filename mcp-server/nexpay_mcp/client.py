@@ -70,3 +70,13 @@ class NexPayAgentClient:
     async def query_ledger(self, **filters: Any) -> dict[str, Any]:
         params = {k: v for k, v in filters.items() if v is not None}
         return await self._call("GET", "/v1/agent/ledger", params=params)
+
+    async def get_routing_policy(self) -> dict[str, Any]:
+        return await self._call("GET", "/v1/agent/routing/policy")
+
+    async def get_routing_stats(self, window_minutes: int) -> dict[str, Any]:
+        return await self._call("GET", "/v1/agent/routing/stats", params={"windowMinutes": window_minutes})
+
+    async def propose_routing_policy(self, *, weights: dict, rationale: str, idempotency_key: str) -> dict[str, Any]:
+        return await self._call("POST", "/v1/agent/routing/proposals", idempotency_key=idempotency_key,
+                                json={"weights": weights, "rationale": rationale})

@@ -5,6 +5,8 @@
 #   contract-e2e         live API + Celery worker, 101 contract tests, then the MCP server
 #                        end to end over stdio with a real agent key            (Postgres + Redis)
 #   mcp-server           MCP server unit tests                   (no services)
+#   ai-service           AI service unit tests, fake LLM          (no services)
+#                        (+ its live end-to-end run inside contract-e2e)
 #   frontend             eslint + vite build
 name: CI
 
@@ -115,6 +117,7 @@ jobs:
           cache-dependency-path: |
             api-py/requirements*.txt
             mcp-server/pyproject.toml
+            ai-service/requirements*.txt
       - name: Install API
         working-directory: api-py
         run: pip install -r requirements-dev.txt
@@ -157,6 +160,17 @@ jobs:
           echo "::add-mask::$KEY"
           NEXPAY_E2E_API_URL="$API_URL" NEXPAY_E2E_AGENT_KEY="$KEY" \
             "$RUNNER_TEMP/mcp-venv/bin/pytest" tests/test_e2e.py -q -rs
+      - name: Install AI service (own venv)
+        run: |
+          python -m venv "$RUNNER_TEMP/ai-venv"
+          "$RUNNER_TEMP/ai-venv/bin/pip" install -r ai-service/requirements-dev.txt
+      - name: AI service end to end (fake LLM, live API, real Redis)
+        working-directory: ai-service
+        run: |
+          "$RUNNER_TEMP/ai-venv/bin/pytest" tests/test_e2e.py tests/test_cache.py -q -rs
+        env:
+          AI_E2E_API_URL: ${{ env.API_URL }}
+          AI_TEST_REDIS_URL: redis://localhost:6379/2
       - name: Upload API and worker logs
         if: failure()
         uses: actions/upload-artifact@v7
@@ -182,6 +196,25 @@ jobs:
           cache-dependency-path: mcp-server/pyproject.toml
       - run: pip install ".[dev]"
       - run: pytest tests/test_server.py -q
+
+  ai-service:
+    name: AI service unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ai-service
+    env:
+      LLM_PROVIDER: fake   # CI never downloads a model or needs an API key
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: ai-service/requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - run: pytest -q
 
   frontend:
     name: Frontend lint + build

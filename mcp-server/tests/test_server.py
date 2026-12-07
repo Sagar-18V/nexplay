@@ -126,3 +126,48 @@ def test_unreachable_api_says_retrying_with_the_same_key_is_safe():
     with pytest.raises(ToolError, match="SAME idempotency key"):
         call(build_server(client, ALL), "create_payment",
              {"amount_paise": 100, "method": "UPI", "idempotency_key": "order-9-pay"})
+
+
+# ---------------------------------------------------------------- routing tools
+ROUTING = {"routing:read", "routing:propose"}
+WEIGHTS = {m: [{"gateway": g, "weight": 25} for g in ("RAZORX", "STRIPEIN", "PAYFLOW", "SWIFTPAY")]
+           for m in ("CARD", "UPI", "NET_BANKING", "WALLET")}
+
+
+def test_routing_tools_follow_scopes():
+    assert tool_names(server_with(FakeNexPay(), {"routing:read"})) == {"get_routing_policy", "get_routing_stats"}
+    assert tool_names(server_with(FakeNexPay(), ROUTING)) == {
+        "get_routing_policy", "get_routing_stats", "propose_routing_policy"}
+
+
+def test_routing_reads_hit_the_agent_api():
+    fake = FakeNexPay()
+    server = server_with(fake, ROUTING)
+    call(server, "get_routing_policy", {})
+    call(server, "get_routing_stats", {"window_minutes": 30})
+    assert [(r.method, r.url.path) for r in fake.requests] == [
+        ("GET", "/v1/agent/routing/policy"), ("GET", "/v1/agent/routing/stats")]
+    assert fake.requests[1].url.params["windowMinutes"] == "30"
+
+
+def test_propose_forwards_weights_rationale_and_key():
+    fake = FakeNexPay()
+    call(server_with(fake, ROUTING), "propose_routing_policy",
+         {"weights": WEIGHTS, "rationale": "PayFlow is healthier this hour", "idempotency_key": "routing-run-0001"})
+    (req,) = fake.requests
+    assert (req.method, req.url.path) == ("POST", "/v1/agent/routing/proposals")
+    assert req.headers["Idempotency-Key"] == "routing-run-0001"
+    assert json.loads(req.content) == {"weights": WEIGHTS, "rationale": "PayFlow is healthier this hour"}
+
+
+@pytest.mark.parametrize("weights", [
+    {"CARD": [{"gateway": "NOPE", "weight": 10}]},
+    {"CARD": [{"gateway": "RAZORX", "weight": 101}]},
+    {"CHEQUE": []},
+])
+def test_propose_rejects_malformed_weights_before_reaching_nexpay(weights):
+    fake = FakeNexPay()
+    with pytest.raises(ToolError):
+        call(server_with(fake, ROUTING), "propose_routing_policy",
+             {"weights": weights, "rationale": "x" * 20, "idempotency_key": "k" * 8})
+    assert fake.requests == []
