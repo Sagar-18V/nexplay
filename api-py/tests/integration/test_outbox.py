@@ -211,8 +211,16 @@ def test_round_trip_through_a_real_broker(outbox_on, sync_db):
         time.sleep(0.2)
 
     txns = _settled(3)
-    report = relay_once(sync_db, KafkaPublisher(KAFKA))
-    assert (report.published, report.failed) == (3, 0), report.errors
+    # A freshly started broker can time out the first sends while it finishes booting
+    # (idempotent producers need a producer id from it). In production the beat simply runs
+    # the relay again; do the same here, and check nothing was lost or sent twice.
+    publisher, published, errors = KafkaPublisher(KAFKA), 0, []
+    deadline = time.monotonic() + 60
+    while published < 3 and time.monotonic() < deadline:
+        report = relay_once(sync_db, publisher)
+        published += report.published
+        errors += report.errors
+    assert published == 3, errors
 
     consumer = Consumer({"bootstrap.servers": KAFKA, "group.id": f"test-{uuid.uuid4().hex[:6]}",
                          "auto.offset.reset": "earliest", "enable.auto.commit": False})

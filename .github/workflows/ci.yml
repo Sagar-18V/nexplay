@@ -84,7 +84,10 @@ jobs:
             --mode dev-container --smp 1 \
             --kafka-addr PLAINTEXT://0.0.0.0:9092 --advertise-kafka-addr PLAINTEXT://localhost:9092
           for i in $(seq 60); do
-            docker exec redpanda rpk cluster health 2>/dev/null | grep -q 'Healthy:.*true' && exit 0
+            # Healthy is not enough: wait until it accepts an idempotent produce.
+            docker exec redpanda rpk cluster health 2>/dev/null | grep -q 'Healthy:.*true' \
+              && echo ready | docker exec -i redpanda rpk topic produce ci-warmup --allow-auto-topic-creation >/dev/null 2>&1 \
+              && exit 0
             sleep 1
           done
           docker logs redpanda; exit 1
@@ -144,7 +147,10 @@ jobs:
             --mode dev-container --smp 1 \
             --kafka-addr PLAINTEXT://0.0.0.0:9092 --advertise-kafka-addr PLAINTEXT://localhost:9092
           for i in $(seq 60); do
-            docker exec redpanda rpk cluster health 2>/dev/null | grep -q 'Healthy:.*true' && exit 0
+            # Healthy is not enough: wait until it accepts an idempotent produce.
+            docker exec redpanda rpk cluster health 2>/dev/null | grep -q 'Healthy:.*true' \
+              && echo ready | docker exec -i redpanda rpk topic produce ci-warmup --allow-auto-topic-creation >/dev/null 2>&1 \
+              && exit 0
             sleep 1
           done
           docker logs redpanda; exit 1
