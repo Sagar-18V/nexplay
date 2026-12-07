@@ -41,6 +41,16 @@ BUSY_CARD = {("CARD", "RAZORX"): (60, 0.97), ("CARD", "STRIPEIN"): (50, 0.80),
              ("CARD", "PAYFLOW"): (20, 0.95), ("CARD", "SWIFTPAY"): (12, 0.90)}
 
 
+FAILED_INTENT = {
+    "id": "11111111-2222-4333-8444-555555555555", "status": "FAILED", "amount": 49900, "method": "UPI",
+    "transactions": [
+        {"gateway": "RAZORX", "status": "FAILED", "failureReason": "bank_timeout"},
+        {"gateway": "PAYFLOW", "status": "FAILED", "failureReason": "upi_timeout"},
+        {"gateway": "SWIFTPAY", "status": "FAILED", "failureReason": "gateway_overloaded"},
+    ],
+}
+
+
 class FakePayments:
     def __init__(self, *, policy_doc=None, stats_doc=None, me=None, down=False):
         self.policy_doc = policy_doc or policy()
@@ -49,6 +59,7 @@ class FakePayments:
         self.down = down
         self.requests: list[httpx.Request] = []
         self.proposals: dict[str, dict] = {}
+        self.intents = {FAILED_INTENT["id"]: FAILED_INTENT}
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -59,6 +70,26 @@ class FakePayments:
             if request.headers.get("authorization") != "Bearer good-token":
                 return httpx.Response(401, json={"success": False, "message": "Invalid or expired token"})
             return httpx.Response(200, json={"success": True, "data": self.me})
+        if path.startswith(("/v1/payments", "/v1/routing/", "/v1/metrics", "/v1/webhooks")):
+            if request.headers.get("authorization") != "Bearer good-token":
+                return httpx.Response(401, json={"success": False, "message": "Invalid or expired token"})
+            if path == "/v1/payments/intents":
+                items = [i for i in self.intents.values()
+                         if request.url.params.get("status") in (None, i["status"])]
+                return httpx.Response(200, json={"success": True, "data": items,
+                                                 "meta": {"total": len(items), "limit": 10, "offset": 0}})
+            if path.startswith("/v1/payments/intents/"):
+                intent = self.intents.get(path.rsplit("/", 1)[1])
+                if intent is None:
+                    return httpx.Response(404, json={"success": False, "message": "Payment intent not found"})
+                return httpx.Response(200, json={"success": True, "data": intent})
+            if path == "/v1/routing/policy":
+                return httpx.Response(200, json={"success": True, "data": self.policy_doc})
+            if path == "/v1/routing/stats":
+                return httpx.Response(200, json={"success": True, "data": self.stats_doc})
+            if path == "/v1/webhooks/failed":
+                return httpx.Response(200, json={"success": True, "data": []})
+            return httpx.Response(200, json={"success": True, "data": {"totals": {}}})
         if path == "/v1/agent/routing/policy":
             return httpx.Response(200, json={"success": True, "data": self.policy_doc})
         if path == "/v1/agent/routing/stats":

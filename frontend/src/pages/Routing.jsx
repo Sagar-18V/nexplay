@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import api from '../lib/axios'
+import RoutingPolicy from '../components/RoutingPolicy'
 
 const METHOD_COLOR = {
   CARD: 'bg-blue-500/20 text-blue-300',
@@ -30,8 +31,10 @@ export default function Routing() {
     <div className="p-8 text-white">
       <h1 className="text-2xl font-semibold mb-2">Routing engine</h1>
       <p className="text-sm text-gray-400 mb-6">
-        Live gateway performance by payment method — the same data the weighted routing algorithm would consult in a stats-driven upgrade.
+        Gateway weights per payment method, proposals waiting for approval, and live gateway performance.
       </p>
+
+      <RoutingPolicy />
 
       <div className="space-y-3">
         {metrics.gateways

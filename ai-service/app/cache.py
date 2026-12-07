@@ -33,6 +33,7 @@ class Backend(Protocol):
     async def get(self, key: str) -> str | None: ...
     async def set(self, key: str, value: str, ttl_s: int) -> None: ...
     async def delete(self, key: str) -> None: ...
+    async def incr(self, key: str, ttl_s: int) -> int: ...
     async def close(self) -> None: ...
 
 
@@ -60,6 +61,16 @@ class MemoryBackend:
     async def delete(self, key: str) -> None:
         self._data.pop(key, None)
 
+    async def incr(self, key: str, ttl_s: int) -> int:
+        """Fixed-window counter: the window starts at the first hit and lasts ttl_s."""
+        current = await self.get(key)
+        if current is None:
+            self._data[key] = (time.monotonic() + ttl_s, "1")
+            return 1
+        expires = self._data[key][0]
+        self._data[key] = (expires, str(int(current) + 1))
+        return int(current) + 1
+
     async def close(self) -> None:
         self._data.clear()
 
@@ -79,6 +90,13 @@ class RedisBackend:
 
     async def delete(self, key: str) -> None:
         await self._r.delete(key)
+
+    async def incr(self, key: str, ttl_s: int) -> int:
+        async with self._r.pipeline(transaction=True) as p:
+            p.incr(key)
+            p.expire(key, ttl_s, nx=True)
+            count, _ = await p.execute()
+        return int(count)
 
     async def close(self) -> None:
         await self._r.aclose()
@@ -114,6 +132,15 @@ class Cache:
             await self.backend.delete(f"{self.prefix}{ns}:{key}")
         except Exception as exc:  # noqa: BLE001
             log.warning("cache delete failed (%s): %s", ns, exc)
+
+    async def hit_limit(self, ns: str, key: str, *, limit: int, window_s: int) -> bool:
+        """True when this call is over `limit` in the window. Fails OPEN if the backend is down:
+        a rate limit on an assistant is a cost control, not a security boundary."""
+        try:
+            return await self.backend.incr(f"{self.prefix}{ns}:{key}", window_s) > limit
+        except Exception as exc:  # noqa: BLE001
+            log.warning("rate-limit counter failed (%s): %s", ns, exc)
+            return False
 
     def snapshot(self) -> dict:
         return {"backend": self.backend.name, "counters": dict(sorted(self.stats.items()))}
