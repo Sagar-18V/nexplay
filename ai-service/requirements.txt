@@ -1,0 +1,7 @@
+fastapi==0.165.2
+uvicorn[standard]==0.56.0
+pydantic-settings==2.16.4
+httpx==0.29.0
+langgraph==1.2.25
+anthropic==2.17.0
+redis==8.2.0

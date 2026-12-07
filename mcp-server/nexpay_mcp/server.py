@@ -1,10 +1,13 @@
 """
-NexPay MCP server: four tools over NexPay's agent API.
+NexPay MCP server: tools over NexPay's agent API.
 
     create_payment         payments:write   charge a customer (idempotent)
     check_payment_status   payments:read    one payment, its attempts and refunds
     request_refund         refunds:request  ASK for a refund; a human approves it
     query_ledger           ledger:read      double-entry ledger rows + per-account totals
+    get_routing_policy     routing:read     the active gateway weights (platform-wide)
+    get_routing_stats      routing:read     success rate + latency per gateway and method
+    propose_routing_policy routing:propose  PROPOSE new weights; a human approves them
 
 At startup the server asks NexPay which scopes its key has (GET /v1/agent/me) and only
 registers those tools: an agent never sees a tool it isn't allowed to call. That is a
@@ -24,7 +27,7 @@ from typing import Annotated, Any, Literal
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from nexpay_mcp.client import NexPayAgentClient, NexPayError
 
@@ -39,6 +42,9 @@ Idempotency keys (create_payment, request_refund):
 Refunds are never automatic: request_refund records a request that a human must approve.
 Tell the user it is pending. To see the decision later, call request_refund again with the
 same idempotency key, or check_payment_status on the payment.
+
+Routing changes are never automatic either: propose_routing_policy records a proposal that an
+admin must approve. Base proposals on get_routing_stats, and change weights in small steps.
 """
 
 PaymentMethod = Literal["CARD", "UPI", "NET_BANKING", "WALLET"]
@@ -47,6 +53,11 @@ IdemKey = Annotated[str, Field(
     min_length=8, max_length=255,
     description="Unique per intended action; reuse the same value when retrying that action.")]
 Day = Annotated[str | None, Field(pattern=r"^\d{4}-\d{2}-\d{2}$", description="UTC date, YYYY-MM-DD.")]
+
+
+class GatewayWeight(BaseModel):
+    gateway: Literal["RAZORX", "STRIPEIN", "PAYFLOW", "SWIFTPAY"]
+    weight: Annotated[int, Field(ge=0, le=100)]
 
 
 def _fail(exc: NexPayError) -> ToolError:
@@ -118,6 +129,44 @@ def build_server(client: NexPayAgentClient, scopes: set[str], **settings: Any) -
             try:
                 return await client.query_ledger(intentId=intent_id, transactionId=transaction_id,
                                                  **{"from": date_from, "to": date_to}, limit=limit)
+            except NexPayError as exc:
+                raise _fail(exc) from None
+
+    if "routing:read" in scopes:
+        @mcp.tool(annotations=ToolAnnotations(title="Get routing policy", readOnlyHint=True, openWorldHint=True))
+        async def get_routing_policy() -> dict[str, Any]:
+            """The active gateway routing policy: `version` and `weights`, a list of
+            {gateway, weight} per payment method. Weights per method sum to 100 and are the
+            percent of FIRST attempts each gateway gets (failures fall back to the others)."""
+            try:
+                return await client.get_routing_policy()
+            except NexPayError as exc:
+                raise _fail(exc) from None
+
+        @mcp.tool(annotations=ToolAnnotations(title="Get routing stats", readOnlyHint=True, openWorldHint=True))
+        async def get_routing_stats(window_minutes: Annotated[int, Field(ge=1, le=10080)] = 60) -> dict[str, Any]:
+            """Per gateway x method over the last `window_minutes`: attempts, successRate,
+            p50/p95 latency, and the weight the active policy gives that cell."""
+            try:
+                return await client.get_routing_stats(window_minutes)
+            except NexPayError as exc:
+                raise _fail(exc) from None
+
+    if "routing:propose" in scopes:
+        @mcp.tool(annotations=ToolAnnotations(title="Propose routing policy", readOnlyHint=False,
+                                              destructiveHint=False, idempotentHint=True, openWorldHint=True))
+        async def propose_routing_policy(
+                weights: Annotated[dict[PaymentMethod, list[GatewayWeight]], Field(
+                    description="Every method, each listing all 4 gateways once; weights sum to 100.")],
+                rationale: Annotated[str, Field(min_length=10, max_length=2000)],
+                idempotency_key: IdemKey) -> dict[str, Any]:
+            """PROPOSE new gateway weights. Nothing changes until an admin approves it; the
+            result has `status` PROPOSED and an `id` the admin will see. Explain the evidence
+            (success rates, latency, sample sizes) in `rationale`."""
+            try:
+                return await client.propose_routing_policy(
+                    weights={m: [w.model_dump() for w in rows] for m, rows in weights.items()},
+                    rationale=rationale, idempotency_key=idempotency_key)
             except NexPayError as exc:
                 raise _fail(exc) from None
 

@@ -19,6 +19,7 @@ cp api-py/.env.example api-py/.env      # JWT secrets
 docker compose up -d --build            # migrate -> api, worker, beat -> gateway on :8080
 curl localhost:8080/v1/health
 cd frontend && npm install && npm run dev
+docker compose --profile ai up -d       # optional: Ollama + AI service (see ai-service/README.md)
 ```
 
 | Path | What |
@@ -27,7 +28,8 @@ cd frontend && npm install && npm run dev
 | `api-py/app/services` | payments, refunds, gateways, routing, ledger, reconciliation engine |
 | `api-py/app/services/routing.py` | weighted gateway selection; weights are a versioned **routing policy** (propose, human approve, restore) |
 | `api-py/app/core/agent_access.py` | agent keys, scopes, per-key rate limits, audit log |
-| `mcp-server` | `nexpay-mcp`: 4 MCP tools over `/v1/agent` (stdio or Streamable HTTP) |
+| `ai-service` | AI service (FastAPI + LangGraph): routing-policy agent; pluggable LLMs (Ollama default, OpenAI-compatible, Claude); Redis cache. **[ai-service/README.md](ai-service/README.md)** |
+| `mcp-server` | `nexpay-mcp`: 7 MCP tools over `/v1/agent` (payments, refunds, ledger, routing) (stdio or Streamable HTTP) |
 | `api-py/app/worker` | Celery tasks: webhook delivery, refunds, reconciliation, beat schedule |
 | `api-py/migrations` | Alembic (0001 = Prisma baseline, 0002 = per-merchant idempotency keys, 0003 = agent keys, refund approvals, audit log, 0004 = routing policy versions) |
 | `gateway/nginx.conf` | edge proxy |

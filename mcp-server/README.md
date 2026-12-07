@@ -94,12 +94,17 @@ key. That's why compose binds it to localhost. Exposing it beyond that needs aut
 | `GET /v1/agent-approvals?status=PENDING` | refund requests waiting |
 | `POST /v1/agent-approvals/{id}/approve` · `.../reject` | body `{"note": "..."}` optional; 409 if already decided |
 | `GET /v1/agent-audit?agentKeyId=&tool=&outcome=` | the audit log |
+| `GET /v1/routing/policies?status=PROPOSED` · `POST /v1/routing/policies/{id}/approve` · `.../reject` | routing proposals from agents (ADMIN) |
+
+Routing tools (`get_routing_policy`, `get_routing_stats`, `propose_routing_policy`) need the
+`routing:read` / `routing:propose` scopes, which only an ADMIN can grant, because routing is
+platform-wide. A proposal never changes routing on its own.
 
 ## Tests
 
 | Where | What | Needs |
 |---|---|---|
-| `mcp-server/tests/test_server.py` (17) | tools listed per scope; exact requests sent; no invented idempotency keys; bad args refused before the API; `../` can't escape the path; errors become MCP tool errors | nothing |
+| `mcp-server/tests/test_server.py` (23) | tools listed per scope (incl. routing); exact requests sent; no invented idempotency keys; bad args refused before the API; `../` can't escape the path; errors become MCP tool errors | nothing |
 | `mcp-server/tests/test_e2e.py` (1) | a real MCP client spawns `nexpay-mcp` over stdio: pay, retry (replayed), status, ledger, refund request, over-refund refused | running stack + a key |
 | `api-py/tests/contract/test_agent_contract.py` (40) | scopes, revocation, cross-merchant isolation, concurrent retries = 1 charge, concurrent approvals = 1 refund, approval re-checks the amount, audit rows + redaction + append-only, per-key rate limit | running stack |
 | `api-py/tests/unit/test_agent_access.py` (13) | key format/parsing/hashing, metadata redaction | nothing |
