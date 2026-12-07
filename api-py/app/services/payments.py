@@ -9,6 +9,9 @@ Findings referenced below are logged in MIGRATION.md:
   * D12 concurrent creates with one Idempotency-Key -> resolved as a replay, not a 500
   * D13 concurrent /process on one intent -> exactly one caller can claim it
   * D14 keys are unique per merchant (Alembic 0002)
+  * D17 a crash mid-charge no longer strands the intent: the transaction id is sent to the
+        gateway as an idempotency reference, and outcomes are compare-and-set writes that
+        the recovery sweeper (services/recovery.py) shares
 """
 from dataclasses import dataclass
 
@@ -21,7 +24,9 @@ from app.core.errors import AppError
 from app.core.http import RawError, js_truthy
 from app.db.enums import PaymentMethod, PaymentStatus, TransactionStatus
 from app.db.models import GatewayStat, PaymentIntent, Transaction, new_id, utcnow_ms
-from app.services.gateways import process_payment
+from app.core.redis import get_redis
+from app.services.gateway_store import ChargeStore, RedisChargeStore
+from app.services.gateways import GatewayResult, process_payment
 from app.services.ledger import write_capture_entries
 from app.services.routing import FALLBACK_ORDER_BASE, route_payment
 from app.services.webhooks import emit_webhook_event
@@ -127,35 +132,109 @@ async def _upsert_gateway_stat(session: AsyncSession, gateway: str, method: Paym
         index_elements=[GatewayStat.gateway, GatewayStat.method], set_=on_conflict))
 
 
-async def _attempt_with_fallback(session: AsyncSession, intent: PaymentIntent, first: Transaction):
+# ---------------------------------------------------------------- outcome writes (D17)
+# Two code paths can now finish an intent: the live /process request and the recovery
+# sweeper (services/recovery.py). Both write outcomes ONLY through these compare-and-set
+# UPDATEs, so whichever arrives second is a no-op: a transaction is settled once, its
+# ledger rows are written once, and the webhook fires once.
+
+async def settle_transaction(session: AsyncSession, txn_id: str, amount: int, result: GatewayResult) -> bool:
+    """
+    PENDING -> SUCCESS/FAILED, exactly once. On success the capture ledger rows are added in
+    the SAME transaction (caller commits). Returns False if someone else settled it first.
+    """
+    values = {"latency_ms": result.latency_ms}
+    if result.success:
+        values |= {"status": TransactionStatus.SUCCESS, "gateway_txn_id": result.gateway_txn_id,
+                   "fee_amount": result.fee_amount}
+    else:
+        values |= {"status": TransactionStatus.FAILED, "failure_reason": result.error}
+    won = await session.scalar(
+        update(Transaction).where(Transaction.id == txn_id, Transaction.status == TransactionStatus.PENDING)
+        .values(**values).returning(Transaction.id)
+    )
+    if won is not None and result.success:
+        write_capture_entries(session, txn_id=txn_id, amount=amount, fee_amount=result.fee_amount or 0)
+    return won is not None
+
+
+async def settle_intent(session: AsyncSession, intent_id: str, *, success: bool) -> bool:
+    """
+    PROCESSING -> SUCCESS/FAILED. Success is sticky and also wins over FAILED: if money
+    moved at the gateway after the intent was already written off (a request that stalled
+    past the recovery window, see recovery.py), the intent must say SUCCESS to match the
+    ledger. The reverse never happens: nothing marks a captured payment FAILED.
+    """
+    allowed = [PaymentStatus.PROCESSING, PaymentStatus.FAILED] if success else [PaymentStatus.PROCESSING]
+    won = await session.scalar(
+        update(PaymentIntent).where(PaymentIntent.id == intent_id, PaymentIntent.status.in_(allowed))
+        .values(status=PaymentStatus.SUCCESS if success else PaymentStatus.FAILED, updated_at=utcnow_ms())
+        .returning(PaymentIntent.id)
+    )
+    return won is not None
+
+
+async def _still_ours(session: AsyncSession, intent_id: str) -> bool:
+    """
+    Heartbeat before each fallback attempt: bump updated_at so the sweeper's idle clock
+    restarts, and confirm the intent is still PROCESSING. If recovery already finished it,
+    stop: charging another gateway now could take money for an intent that says FAILED.
+    """
+    alive = await session.scalar(
+        update(PaymentIntent).where(PaymentIntent.id == intent_id, PaymentIntent.status == PaymentStatus.PROCESSING)
+        .values(updated_at=utcnow_ms()).returning(PaymentIntent.id)
+    )
+    await session.commit()
+    return alive is not None
+
+
+@dataclass
+class _Attempts:
+    txn: Transaction
+    result: GatewayResult | None
+    tried: list[str]
+    exhausted: bool
+    superseded: bool = False   # recovery finished the intent while we were working
+
+
+async def _attempt_with_fallback(session: AsyncSession, intent: PaymentIntent, first: Transaction,
+                                 store: ChargeStore) -> _Attempts:
     """Port of attemptWithFallback(): up to 3 gateways, outside any DB transaction."""
     tried: list[str] = []
     gateway = first.gateway.value
     txn, result = first, None
     for attempt in range(3):
-        tried.append(gateway)
         if attempt > 0:
+            if not await _still_ours(session, intent.id):
+                return _Attempts(txn, result, tried, False, superseded=True)
             txn = Transaction(intent_id=intent.id, gateway=gateway, amount=intent.amount)
             session.add(txn)
             await session.commit()
+        tried.append(gateway)
 
-        result = await process_payment(gateway, intent.amount, intent.method.value)
+        # The transaction id is the gateway idempotency reference: the gateway records the
+        # outcome under it, which is what lets recovery find out what happened after a crash.
+        result = await process_payment(gateway, intent.amount, intent.method.value, reference=txn.id, store=store)
         if result.success:
-            return txn, result, tried, False
+            return _Attempts(txn, result, tried, False)
 
-        txn.status = TransactionStatus.FAILED
-        txn.latency_ms = result.latency_ms
-        txn.failure_reason = result.error
+        await settle_transaction(session, txn.id, intent.amount, result)
         await session.commit()
 
         remaining = [g for g in FALLBACK_ORDER_BASE if g not in tried]
         if not remaining:
             break
         gateway = route_payment(intent.method.value, intent.amount, exclude=tried) or remaining[0]
-    return txn, result, tried, True
+    return _Attempts(txn, result, tried, True)
 
 
-async def process_intent(session: AsyncSession, *, merchant_id: str, intent_id: str) -> ProcessResult:
+def default_charge_store() -> ChargeStore:
+    return RedisChargeStore(get_redis())
+
+
+async def process_intent(session: AsyncSession, *, merchant_id: str, intent_id: str,
+                         store: ChargeStore | None = None) -> ProcessResult:
+    store = store or default_charge_store()
     # D13 fix: claim the intent with ONE conditional UPDATE. Express read the status, checked
     # it in JS, then wrote PROCESSING, so N concurrent calls could all pass the check and
     # charge the customer N times (reproduced: 5 of 8 rounds, up to 4x). Exactly one caller
@@ -192,36 +271,38 @@ async def process_intent(session: AsyncSession, *, merchant_id: str, intent_id: 
         await session.commit()
         raise RawError(422, "No pending transaction on this intent")
 
-    txn, result, tried, exhausted = await _attempt_with_fallback(session, intent, pending)
+    run = await _attempt_with_fallback(session, intent, pending, store)
+    txn, result, tried = run.txn, run.result, run.tried
     gateway = txn.gateway.value if hasattr(txn.gateway, "value") else txn.gateway
 
     # Persist the outcome atomically: transaction + intent + ledger + stats commit together.
-    if result.success:
-        txn.status = TransactionStatus.SUCCESS
-        txn.gateway_txn_id = result.gateway_txn_id
-        txn.latency_ms = result.latency_ms
-        txn.fee_amount = result.fee_amount
-        intent.status = PaymentStatus.SUCCESS
-        write_capture_entries(session, txn_id=txn.id, amount=intent.amount, fee_amount=result.fee_amount or 0)
-        await _upsert_gateway_stat(session, gateway, intent.method, success=True, latency_ms=result.latency_ms)
+    # Each write is a compare-and-set, so if recovery got here first nothing is applied twice.
+    if run.superseded:
+        pass
+    elif result.success:
+        txn_won = await settle_transaction(session, txn.id, intent.amount, result)
+        if txn_won:
+            await _upsert_gateway_stat(session, gateway, intent.method, success=True, latency_ms=result.latency_ms)
+        intent_won = await settle_intent(session, intent.id, success=True)
         await session.commit()
-        await emit_webhook_event(session, intent.merchant_id, "payment.success", {
-            "intent_id": intent.id, "transaction_id": txn.id, "amount": intent.amount,
-            "gateway": gateway, "method": intent.method.value, "fallback_chain": tried,
-        })
+        if intent_won:
+            await emit_webhook_event(session, intent.merchant_id, "payment.success", {
+                "intent_id": intent.id, "transaction_id": txn.id, "amount": intent.amount,
+                "gateway": gateway, "method": intent.method.value, "fallback_chain": tried,
+            })
     else:
-        txn.status = TransactionStatus.FAILED
-        txn.latency_ms = result.latency_ms
-        txn.failure_reason = result.error
-        intent.status = PaymentStatus.FAILED
+        # The failed transaction was already settled inside the fallback loop.
         await _upsert_gateway_stat(session, gateway, intent.method, success=False, latency_ms=result.latency_ms)
+        intent_won = await settle_intent(session, intent.id, success=False)
         await session.commit()
-        await emit_webhook_event(session, intent.merchant_id, "payment.failed", {
-            "intent_id": intent.id, "transaction_id": txn.id, "amount": intent.amount,
-            "gateway": gateway, "reason": result.error, "fallback_chain": tried, "exhausted": exhausted,
-        })
+        if intent_won:
+            await emit_webhook_event(session, intent.merchant_id, "payment.failed", {
+                "intent_id": intent.id, "transaction_id": txn.id, "amount": intent.amount,
+                "gateway": gateway, "reason": result.error, "fallback_chain": tried, "exhausted": run.exhausted,
+            })
 
     all_txns = (await session.scalars(
         select(Transaction).where(Transaction.intent_id == intent.id).order_by(Transaction.created_at.asc())
+        .execution_options(populate_existing=True)   # outcomes were written with Core UPDATEs
     )).all()
     return ProcessResult(gateway=gateway, tried=tried, transactions=list(all_txns))
