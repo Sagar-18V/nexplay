@@ -35,14 +35,15 @@ export default function Reconciliation() {
   const [triggering, setTriggering] = useState(false)
   const [error, setError] = useState(null)
 
-  async function loadRuns() {
-    setLoading(true)
-    try {
-      const res = await api.get('/reconciliation/runs')
-      setRuns(res.data.data)
-    } catch (err) {
-      setError(err.response?.data?.message ?? 'Failed to load runs')
-    } finally { setLoading(false) }
+  // No setLoading(true) here: the first load starts with loading=true, and a refresh keeps
+  // the current runs on screen instead of flashing a spinner. A promise chain rather than
+  // async/await, because react-hooks/set-state-in-effect counts state set after an `await`
+  // as synchronous but accepts it in .then callbacks.
+  function loadRuns() {
+    return api.get('/reconciliation/runs')
+      .then((res) => setRuns(res.data.data))
+      .catch((err) => setError(err.response?.data?.message ?? 'Failed to load runs'))
+      .finally(() => setLoading(false))
   }
 
   useEffect(() => { loadRuns() }, [])

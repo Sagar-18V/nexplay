@@ -48,24 +48,21 @@ export default function IntentDetail() {
     const successTxn = intent?.transactions?.find((t) => t.status === 'SUCCESS')
     const remaining = successTxn ? successTxn.amount - (successTxn.refundedAmount ?? 0) : 0
 
-    const load = useCallback(async () => {
-        setError(null)
-        try {
-            const res = await api.get(`/payments/intents/${id}`)
-            setIntent(res.data.data)
-
-            const txn = res.data.data.transactions?.find((t) => t.status === 'SUCCESS')
-            if (txn) {
+    // A promise chain rather than async/await: react-hooks/set-state-in-effect counts state
+    // set after an `await` as synchronous, but accepts it in .then callbacks.
+    const load = useCallback(() => (
+        api.get(`/payments/intents/${id}`)
+            .then((res) => {
+                setIntent(res.data.data)
+                setError(null)
+                const txn = res.data.data.transactions?.find((t) => t.status === 'SUCCESS')
                 // GET /v1/refunds?transactionId=... — see backend note below
-                const r = await api.get('/refunds', { params: { transactionId: txn.id } })
-                setRefunds(r.data.data)
-            }
-        } catch (err) {
-            setError(err.response?.data?.message ?? 'Failed to load intent')
-        } finally {
-            setLoading(false)
-        }
-    }, [id])
+                return txn && api.get('/refunds', { params: { transactionId: txn.id } })
+                    .then((r) => setRefunds(r.data.data))
+            })
+            .catch((err) => setError(err.response?.data?.message ?? 'Failed to load intent'))
+            .finally(() => setLoading(false))
+    ), [id])
 
     useEffect(() => { load() }, [load])
 

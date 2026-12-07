@@ -32,20 +32,20 @@ export default function Transactions() {
   const [error, setError] = useState(null)
   const navigate = useNavigate()
 
-  const fetchIntents = useCallback(async (offset = 0) => {
-    setLoading(true)
-    setError(null)
-    try {
-      const params = { limit: meta.limit, offset }
-      if (statusFilter !== 'ALL') params.status = statusFilter
-      const res = await api.get('/payments/intents', { params })
-      setIntents(res.data.data)
-      setMeta(res.data.meta)
-    } catch (err) {
-      setError(err.response?.data?.message ?? 'Failed to load payments')
-    } finally {
-      setLoading(false)
-    }
+  // Callers that change the page or filter set loading=true themselves, and state is only set
+  // in .then callbacks (not after an `await`), so the effect below never sets state
+  // synchronously as far as react-hooks/set-state-in-effect can tell.
+  const fetchIntents = useCallback((offset = 0) => {
+    const params = { limit: meta.limit, offset }
+    if (statusFilter !== 'ALL') params.status = statusFilter
+    return api.get('/payments/intents', { params })
+      .then((res) => {
+        setIntents(res.data.data)
+        setMeta(res.data.meta)
+        setError(null)
+      })
+      .catch((err) => setError(err.response?.data?.message ?? 'Failed to load payments'))
+      .finally(() => setLoading(false))
   }, [statusFilter, meta.limit])
 
   useEffect(() => { fetchIntents(0) }, [fetchIntents])
@@ -69,7 +69,7 @@ export default function Transactions() {
         <h1 className="text-2xl font-semibold">Payments</h1>
         <select
           value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
+          onChange={(e) => { setLoading(true); setStatusFilter(e.target.value) }}
           className="bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm"
         >
           {STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
@@ -136,12 +136,12 @@ export default function Transactions() {
         <span>{meta.total} total</span>
         <div className="flex gap-2">
           <button
-            onClick={() => fetchIntents(Math.max(0, meta.offset - meta.limit))}
+            onClick={() => { setLoading(true); fetchIntents(Math.max(0, meta.offset - meta.limit)) }}
             disabled={meta.offset === 0}
             className="px-3 py-1 rounded-lg border border-gray-700 disabled:opacity-40"
           >Prev</button>
           <button
-            onClick={() => fetchIntents(meta.offset + meta.limit)}
+            onClick={() => { setLoading(true); fetchIntents(meta.offset + meta.limit) }}
             disabled={meta.offset + meta.limit >= meta.total}
             className="px-3 py-1 rounded-lg border border-gray-700 disabled:opacity-40"
           >Next</button>

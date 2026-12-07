@@ -1,4 +1,4 @@
-export default function StatCard({ title, value, delta, deltaType = 'up', icon }) {
+export default function StatCard({ title, value, delta, deltaType = 'up' }) {
   return (
     <div className="stat-card">
       <div className="stat-label">{title}</div>

@@ -17,14 +17,15 @@ export default function Webhooks() {
     const [redeliveringId, setRedeliveringId] = useState(null)
     const [error, setError] = useState(null)
 
-    async function load() {
-        setLoading(true)
-        try {
-            const res = await api.get('/webhooks/failed')
-            setLogs(res.data.data)
-        } catch (err) {
-            setError(err.response?.data?.message ?? 'Failed to load webhooks')
-        } finally { setLoading(false) }
+    // No setLoading(true) here: the first load starts with loading=true, and a refresh keeps
+    // the current list on screen instead of flashing a spinner. A promise chain rather than
+    // async/await, because react-hooks/set-state-in-effect counts state set after an `await`
+    // as synchronous but accepts it in .then callbacks.
+    function load() {
+        return api.get('/webhooks/failed')
+            .then((res) => { setLogs(res.data.data); setError(null) })
+            .catch((err) => setError(err.response?.data?.message ?? 'Failed to load webhooks'))
+            .finally(() => setLoading(false))
     }
 
     useEffect(() => { load() }, [])

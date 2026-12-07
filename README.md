@@ -1,5 +1,7 @@
 # NexPay
 
+[![CI](https://github.com/Sagar-18V/nexplay/actions/workflows/ci.yml/badge.svg)](https://github.com/Sagar-18V/nexplay/actions/workflows/ci.yml)
+
 Payment orchestration: multi-gateway routing with fallback, double-entry ledger, refunds,
 HMAC-signed webhooks, daily reconciliation, React dashboard, and an **MCP server** so AI
 agents can take payments safely: scoped keys, idempotent writes, human-approved refunds,

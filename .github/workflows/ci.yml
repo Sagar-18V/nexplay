@@ -1,0 +1,202 @@
+# CI: every push to main and every pull request runs the whole test pyramid.
+#
+#   backend-unit         pytest tests/unit                       (no services)
+#   backend-integration  Alembic migrate + `alembic check` + schema-drift tests   (Postgres)
+#   contract-e2e         live API + Celery worker, 101 contract tests, then the MCP server
+#                        end to end over stdio with a real agent key            (Postgres + Redis)
+#   mcp-server           MCP server unit tests                   (no services)
+#   frontend             eslint + vite build
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHON_VERSION: "3.12"   # matches api-py/Dockerfile
+  NODE_VERSION: "22"
+  # Same values docker-compose.yml uses; CI-only throwaway secrets.
+  DATABASE_URL: postgresql://nexpay:nexpay_dev@localhost:5432/nexpay
+  REDIS_URL: redis://localhost:6379
+  JWT_SECRET: ci-access-secret
+  JWT_REFRESH_SECRET: ci-refresh-secret
+
+jobs:
+  backend-unit:
+    name: Backend unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: api-py
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: api-py/requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - run: pytest tests/unit -q
+
+  backend-integration:
+    name: Migrations + schema drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: nexpay
+          POSTGRES_PASSWORD: nexpay_dev
+          POSTGRES_DB: nexpay
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U nexpay" --health-interval 5s --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: api-py
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: api-py/requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Migrate a fresh database (same entry point as the compose `migrate` service)
+        run: python -m app.ops.migrate
+      - name: alembic check (models and migrations agree, no pending autogenerate)
+        run: alembic check
+      - name: Schema-drift tests
+        run: pytest tests/integration -q
+        env:
+          TEST_DATABASE_URL: ${{ env.DATABASE_URL }}
+      - name: Round-trip every migration after the baseline (downgrade, upgrade, check)
+        # 0001 is the adopted Prisma schema and deliberately has no downgrade.
+        run: alembic downgrade 0001_prisma_baseline && alembic upgrade head && alembic check
+
+  contract-e2e:
+    name: Contract tests + MCP end to end
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: nexpay
+          POSTGRES_PASSWORD: nexpay_dev
+          POSTGRES_DB: nexpay
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U nexpay" --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      API_URL: http://localhost:8000
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            api-py/requirements*.txt
+            mcp-server/pyproject.toml
+      - name: Install API
+        working-directory: api-py
+        run: pip install -r requirements-dev.txt
+      - name: Migrate
+        working-directory: api-py
+        run: python -m app.ops.migrate
+      - name: Start API and Celery worker
+        working-directory: api-py
+        run: |
+          nohup uvicorn app.main:app --host 127.0.0.1 --port 8000 > "$RUNNER_TEMP/api.log" 2>&1 &
+          nohup celery -A app.worker.celery_app worker -Q webhooks,refunds,recon -c 4 -l INFO \
+            > "$RUNNER_TEMP/worker.log" 2>&1 &
+          for i in $(seq 60); do
+            curl -sf "$API_URL/v1/health" && exit 0
+            sleep 1
+          done
+          echo "API did not become healthy"; cat "$RUNNER_TEMP/api.log"; exit 1
+      - name: Contract tests
+        working-directory: api-py
+        run: pytest tests/contract -q
+        env:
+          CONTRACT_BASE_URL: ${{ env.API_URL }}
+          CONTRACT_DATABASE_URL: ${{ env.DATABASE_URL }}
+          CONTRACT_REDIS_URL: ${{ env.REDIS_URL }}
+          CONTRACT_ALLOW_RESET: "1"
+      - name: Install MCP server (own venv; its deps differ from the API's)
+        run: |
+          python -m venv "$RUNNER_TEMP/mcp-venv"
+          "$RUNNER_TEMP/mcp-venv/bin/pip" install "./mcp-server[dev]"
+      - name: MCP end to end over stdio
+        working-directory: mcp-server
+        run: |
+          # Log in as a merchant the contract suite seeded and mint an agent key with all scopes.
+          TOKEN=$(curl -sf "$API_URL/v1/auth/login" -H 'content-type: application/json' \
+            -d '{"email":"alpha@nexpay.test","password":"password123"}' | jq -r .data.accessToken)
+          KEY=$(curl -sf "$API_URL/v1/agent-keys" -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+            -d '{"name":"ci-e2e","scopes":["payments:write","payments:read","refunds:request","ledger:read"]}' \
+            | jq -r .data.key)
+          test -n "$KEY" && test "$KEY" != null
+          echo "::add-mask::$KEY"
+          NEXPAY_E2E_API_URL="$API_URL" NEXPAY_E2E_AGENT_KEY="$KEY" \
+            "$RUNNER_TEMP/mcp-venv/bin/pytest" tests/test_e2e.py -q -rs
+      - name: Upload API and worker logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: contract-e2e-logs
+          path: |
+            ${{ runner.temp }}/api.log
+            ${{ runner.temp }}/worker.log
+
+  mcp-server:
+    name: MCP server unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: mcp-server
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: mcp-server/pyproject.toml
+      - run: pip install ".[dev]"
+      - run: pytest tests/test_server.py -q
+
+  frontend:
+    name: Frontend lint + build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
