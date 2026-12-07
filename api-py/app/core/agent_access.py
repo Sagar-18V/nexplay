@@ -47,9 +47,12 @@ REFUNDS_REQUEST = "refunds:request"   # request_refund (a human still has to app
 LEDGER_READ = "ledger:read"           # query_ledger
 ROUTING_READ = "routing:read"         # get_routing_policy, get_routing_stats    (ADMIN keys only)
 ROUTING_PROPOSE = "routing:propose"   # propose_routing_policy (a human approves) (ADMIN keys only)
-ALL_SCOPES = (PAYMENTS_WRITE, PAYMENTS_READ, REFUNDS_REQUEST, LEDGER_READ, ROUTING_READ, ROUTING_PROPOSE)
+FRAUD_FLAG = "fraud:flag"             # flag_transaction: FraudRadar posts anomalies  (ADMIN keys only)
+ALL_SCOPES = (PAYMENTS_WRITE, PAYMENTS_READ, REFUNDS_REQUEST, LEDGER_READ, ROUTING_READ, ROUTING_PROPOSE,
+              FRAUD_FLAG)
 # Routing is platform-wide, not per merchant, so only an ADMIN can mint a key that touches it.
-ADMIN_ONLY_SCOPES = frozenset({ROUTING_READ, ROUTING_PROPOSE})
+# Same for fraud flags: a detector sees every merchant's transactions.
+ADMIN_ONLY_SCOPES = frozenset({ROUTING_READ, ROUTING_PROPOSE, FRAUD_FLAG})
 
 # Agents get their own budgets, keyed per agent key (not per merchant), so one runaway
 # agent can't exhaust the merchant's dashboard/API limits or another agent's.

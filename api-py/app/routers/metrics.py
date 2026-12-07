@@ -25,12 +25,13 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.db import get_session
 from app.core.redis import get_redis
 from app.core.security import CurrentMerchant, authenticate
 from app.core.serialization import iso_js
 from app.db.enums import ReconJobStatus, RefundStatus, WebhookStatus
-from app.db.models import GatewayStat, ReconciliationGatewayJob, Refund, WebhookLog
+from app.db.models import GatewayStat, OutboxEvent, ReconciliationGatewayJob, Refund, WebhookLog
 
 router = APIRouter()
 
@@ -121,3 +122,24 @@ async def metrics(
             "queues": await queue_counts(session),
         },
     }
+
+
+@router.get("/v1/metrics/outbox")
+async def outbox_metrics(
+    session: AsyncSession = Depends(get_session),
+    _merchant: CurrentMerchant = Depends(authenticate),
+):
+    """
+    Event-stream relay lag (Phase 4). `oldestAgeSeconds` is the number to alert on: it
+    grows when the relay or Kafka is down, while `unpublished` alone also grows with load.
+    Its own route so the /v1/metrics response shape (a contract) stays unchanged.
+    """
+    count, oldest = (await session.execute(
+        select(func.count(), func.min(OutboxEvent.created_at)).where(OutboxEvent.published_at.is_(None))
+    )).one()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    return {"success": True, "data": {
+        "enabled": get_settings().outbox_enabled,
+        "unpublished": int(count),
+        "oldestAgeSeconds": round((now - oldest).total_seconds(), 3) if oldest is not None else 0.0,
+    }}

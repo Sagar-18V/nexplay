@@ -17,13 +17,13 @@ import uuid
 from datetime import date, datetime, timezone
 from typing import Any
 
-from sqlalchemy import BigInteger, Boolean, Date, ForeignKey, Index, Integer, MetaData, Text, text
+from sqlalchemy import BigInteger, Boolean, Date, Double, ForeignKey, Index, Integer, MetaData, Text, text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TIMESTAMP
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from app.db.enums import (
     DiscrepancyStatus, DiscrepancyType, Gateway, LedgerAccount, LedgerEntryType,
-    AgentAuditOutcome, PaymentMethod, PaymentStatus, ReconJobStatus, ReconRunStatus, ReconStatus,
+    AgentAuditOutcome, FraudFlagStatus, PaymentMethod, PaymentStatus, ReconJobStatus, ReconRunStatus, ReconStatus,
     RefundApprovalStatus, RefundStatus, Role, RoutingPolicyStatus, SettlementStatus, TransactionStatus, WebhookStatus, pg_enum,
 )
 
@@ -431,4 +431,66 @@ class RoutingPolicy(Base):
     decision_note: Mapped[str | None] = mapped_column("decisionNote", Text)
     decided_at: Mapped[datetime | None] = mapped_column("decidedAt", TS)
     activated_at: Mapped[datetime | None] = mapped_column("activatedAt", TS)
+    created_at: Mapped[datetime] = created_at()
+
+
+class OutboxEvent(Base):
+    """
+    Transactional outbox (Alembic 0005). A row is written in the SAME database transaction
+    as the state change it describes (see services/outbox.py), so an event exists if and
+    only if the change committed: no dual write to Postgres and Kafka that can half-fail.
+    The relay (worker/outbox_tasks.py) publishes unpublished rows and stamps publishedAt.
+
+    `id` is the event id consumers dedupe on: delivery is at-least-once.
+    `key` is the Kafka message key (the merchant id), so one merchant's events stay in order.
+    """
+    __tablename__ = "outbox_events"
+    __table_args__ = (
+        Index("outbox_events_unpublished_idx", "createdAt",
+              postgresql_where=text('"publishedAt" IS NULL')),
+        Index("outbox_events_publishedAt_idx", "publishedAt"),
+    )
+
+    id: Mapped[str] = pk()
+    topic: Mapped[str] = mapped_column("topic", Text)
+    key: Mapped[str] = mapped_column("key", Text)
+    event_type: Mapped[str] = mapped_column("type", Text)
+    payload: Mapped[Any] = mapped_column("payload", JSONB)
+    attempts: Mapped[int] = mapped_column("attempts", Integer, default=0)
+    last_error: Mapped[str | None] = mapped_column("lastError", Text)
+    published_at: Mapped[datetime | None] = mapped_column("publishedAt", TS)
+    created_at: Mapped[datetime] = created_at()
+
+
+class FraudFlag(Base):
+    """
+    An anomaly flag from an out-of-band detector (FraudRadar's Isolation Forest). Flags are
+    advisory and arrive AFTER the charge: nothing in the charge path reads this table. A
+    human reviews each one (CONFIRMED / DISMISSED); what to do next (refund, block the
+    customer) stays a separate, deliberate action.
+
+    One flag per (transaction, source): a detector that re-scores the same transaction, or
+    retries a POST, gets its first flag back instead of a duplicate in the queue.
+    """
+    __tablename__ = "fraud_flags"
+    __table_args__ = (
+        Index("fraud_flags_transactionId_source_key", "transactionId", "source", unique=True),
+        Index("fraud_flags_status_createdAt_idx", "status", "createdAt"),
+        Index("fraud_flags_merchantId_createdAt_idx", "merchantId", "createdAt"),
+    )
+
+    id: Mapped[str] = pk()
+    transaction_id: Mapped[str] = mapped_column("transactionId", Text, fk("transactions.id"))
+    merchant_id: Mapped[str] = mapped_column("merchantId", Text, fk("merchants.id"))
+    event_id: Mapped[str | None] = mapped_column("eventId", Text)
+    source: Mapped[str] = mapped_column("source", Text)
+    score: Mapped[float] = mapped_column("score", Double)
+    reasons: Mapped[Any] = mapped_column("reasons", JSONB)
+    status: Mapped[FraudFlagStatus] = mapped_column(
+        "status", pg_enum(FraudFlagStatus), default=FraudFlagStatus.OPEN
+    )
+    agent_key_id: Mapped[str | None] = mapped_column("agentKeyId", Text, fk("agent_keys.id"))
+    reviewed_by: Mapped[str | None] = mapped_column("reviewedBy", Text, fk("merchants.id"))
+    review_note: Mapped[str | None] = mapped_column("reviewNote", Text)
+    reviewed_at: Mapped[datetime | None] = mapped_column("reviewedAt", TS)
     created_at: Mapped[datetime] = created_at()

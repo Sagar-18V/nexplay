@@ -13,7 +13,7 @@ Runs only when TEST_DATABASE_URL points at a migrated database (`python -m app.o
 import os
 
 import pytest
-from sqlalchemy import BigInteger, Boolean, Date, Integer, Text, create_engine, inspect, text
+from sqlalchemy import BigInteger, Boolean, Date, Double, Integer, Text, create_engine, inspect, text
 from sqlalchemy.dialects.postgresql import ENUM, JSONB, TIMESTAMP
 
 from app.db.models import Base
@@ -31,7 +31,8 @@ def _kind(t) -> str:
     if isinstance(t, TIMESTAMP):
         return f"timestamp({t.precision},tz={bool(t.timezone)})"
     for cls, label in ((JSONB, "jsonb"), (BigInteger, "bigint"), (Integer, "integer"),
-                       (Boolean, "boolean"), (Date, "date"), (Text, "text")):
+                       (Boolean, "boolean"), (Date, "date"), (Text, "text"),
+                       (Double, "double")):
         if isinstance(t, cls):
             return label
     return type(t).__name__.lower()

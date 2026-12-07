@@ -1,7 +1,11 @@
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
 @import "tailwindcss";
 
-*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+/* In a layer, not bare: unlayered CSS beats every Tailwind layer, so a bare reset here
+   zeroed all p-*/m-* utilities on the Tailwind-styled pages. Preflight already does this. */
+@layer base {
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+}
 
 :root {
   --bg:          #0A0E1A;

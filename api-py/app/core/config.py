@@ -22,6 +22,14 @@ class Settings(BaseSettings):
     # crash and handed to the recovery sweeper. Must be far above the longest live
     # /process (3 gateway attempts x 1.2 s max latency, plus DB time).
     stuck_processing_after_s: int = 120
+    # Phase 4 event stream (opt-in). When on, every settled payment attempt writes an
+    # outbox row in the same transaction, and a beat task relays rows to Kafka.
+    outbox_enabled: bool = False
+    kafka_bootstrap_servers: str = "localhost:9092"
+    transactions_topic: str = "nexpay.transactions.v1"
+    outbox_relay_interval_s: float = 2.0
+    outbox_batch_size: int = 200
+    outbox_retention_hours: int = 72   # published rows are deleted after this
 
 
 @lru_cache

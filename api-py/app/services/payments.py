@@ -28,6 +28,7 @@ from app.core.redis import get_redis
 from app.services.gateway_store import ChargeStore, RedisChargeStore
 from app.services.gateways import GatewayResult, process_payment
 from app.services.ledger import write_capture_entries
+from app.services import outbox
 from app.services.routing import FALLBACK_ORDER_BASE, active_policy, route_payment
 from app.services.webhooks import emit_webhook_event
 
@@ -155,6 +156,10 @@ async def settle_transaction(session: AsyncSession, txn_id: str, amount: int, re
     )
     if won is not None and result.success:
         write_capture_entries(session, txn_id=txn_id, amount=amount, fee_amount=result.fee_amount or 0)
+    if won is not None:
+        # Phase 4: the event rides in the same transaction as the settle (transactional
+        # outbox), so it is published if and only if this outcome commits.
+        await outbox.record_transaction_settled(session, txn_id)
     return won is not None
 
 

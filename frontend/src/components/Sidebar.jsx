@@ -6,6 +6,7 @@ const NAV = [
   { to: '/transactions',   label: 'Transactions',     icon: '⇄' },
   { to: '/routing',        label: 'Routing Engine',   icon: '⊕' },
   { to: '/reconciliation', label: 'Reconciliation',   icon: '⊞' },
+  { to: '/fraud',          label: 'Fraud Review',     icon: '⚑' },
   { to: '/copilot',        label: 'AI Copilot',       icon: '✦' },
 ]
 

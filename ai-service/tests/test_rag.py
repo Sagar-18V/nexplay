@@ -25,6 +25,7 @@ def test_runbooks_chunk_by_section_with_stable_ids():
     ("how do I verify the webhook signature", "webhooks-and-recon#webhook-events"),
     ("can an AI agent refund a customer", "refunds#refunds-requested-by-ai-agents"),
     ("who approves a routing proposal", "routing#policy-versions-and-approval"),
+    ("will a fraud flag block or reverse my payment", "fraud-flags#does-a-flag-block-or-reverse-my-payment"),
 ])
 def test_retrieval_finds_the_right_section_even_with_the_hash_embedder(question, expected):
     index = VectorIndex(HashEmbedder(), load_chunks())

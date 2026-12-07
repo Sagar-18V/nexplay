@@ -130,6 +130,13 @@ class RoutingPolicyStatus(StrEnum):
     REJECTED = "REJECTED"     # a human declined the proposal
 
 
+class FraudFlagStatus(StrEnum):
+    """Anomaly flags posted back by FraudRadar (Alembic 0005). Advisory: a human decides."""
+    OPEN = "OPEN"             # waiting in the review queue
+    CONFIRMED = "CONFIRMED"   # a reviewer agreed it looks fraudulent
+    DISMISSED = "DISMISSED"   # a reviewer judged it a false positive
+
+
 def pg_enum(py_enum: type[StrEnum]) -> ENUM:
     """Bind to the existing PG type named after the Prisma enum (e.g. "PaymentStatus")."""
     return ENUM(
