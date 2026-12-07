@@ -1,8 +1,6 @@
 import { useEffect, useState } from 'react'
 import api from '../lib/axios'
 
-const paise = (n) => `₹${(Number(n) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`
-
 function StatCard({ label, value, sub }) {
   return (
     <div className="rounded-xl border border-gray-800 p-4">

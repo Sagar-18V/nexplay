@@ -5,25 +5,21 @@ const AuthContext = createContext(null)
 
 export function AuthProvider({ children }) {
   const [merchant, setMerchant] = useState(null)
-  const [loading, setLoading] = useState(true)
+  // Only wait on /auth/me when there is a token to check.
+  const [loading, setLoading] = useState(() => Boolean(localStorage.getItem('accessToken')))
 
   useEffect(() => {
-    const token = localStorage.getItem('accessToken')
-    if (token) {
-      api.get('/auth/me')
-        .then(res => setMerchant(res.data.data))
-        .catch(() => localStorage.removeItem('accessToken'))
-        .finally(() => setLoading(false))
-    } else {
-      setLoading(false)
-    }
+    if (!localStorage.getItem('accessToken')) return
+    api.get('/auth/me')
+      .then(res => setMerchant(res.data.data))
+      .catch(() => localStorage.removeItem('accessToken'))
+      .finally(() => setLoading(false))
   }, [])
 
   async function login(email, password) {
     const res = await api.post('/auth/login', { email, password })
     localStorage.setItem('accessToken', res.data.data.accessToken)
     setMerchant(res.data.data.merchant)
-    console.log(res, "login data")
     return res.data.data
   }
 
@@ -51,6 +47,9 @@ export function AuthProvider({ children }) {
   )
 }
 
+// The hook lives beside its provider on purpose; the only cost is a full reload (not a fast
+// refresh) when this file changes.
+// eslint-disable-next-line react-refresh/only-export-components
 export function useAuth() {
   return useContext(AuthContext)
 }
