@@ -18,6 +18,10 @@ class Settings(BaseSettings):
     # D16: webhook URLs that resolve to private/loopback/link-local addresses are refused.
     # Local development only (e.g. a receiver on localhost); never set in production.
     webhook_allow_private_networks: bool = False
+    # D17: an intent PROCESSING with no activity for this long is presumed orphaned by a
+    # crash and handed to the recovery sweeper. Must be far above the longest live
+    # /process (3 gateway attempts x 1.2 s max latency, plus DB time).
+    stuck_processing_after_s: int = 120
 
 
 @lru_cache

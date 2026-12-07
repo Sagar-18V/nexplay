@@ -23,7 +23,7 @@ def _broker_url(url: str) -> str:
     return url
 
 
-celery_app = Celery("nexpay", broker=_broker_url(get_settings().redis_url), include=["app.worker.tasks", "app.worker.refund_tasks", "app.worker.recon_tasks"])
+celery_app = Celery("nexpay", broker=_broker_url(get_settings().redis_url), include=["app.worker.tasks", "app.worker.refund_tasks", "app.worker.recon_tasks", "app.worker.recovery_tasks"])
 
 celery_app.conf.update(
     task_serializer="json",
@@ -40,11 +40,17 @@ celery_app.conf.update(
         "refunds.process": {"queue": "refunds"},
         "recon.gateway": {"queue": "recon"},
         "recon.daily": {"queue": "recon"},
+        # Ops queue: recovery is reconciliation against the gateway, just per intent.
+        "payments.recover_stuck": {"queue": "recon"},
     },
     # Replaces the BullMQ repeatable job '0 2 * * *' that was never registered (D18).
     timezone="UTC",
     beat_schedule={
         "daily-reconciliation": {"task": "recon.daily", "schedule": crontab(hour=2, minute=0)},
+        # D17: intents stranded in PROCESSING by a crash. Runs often so customers aren't left
+        # waiting; expires so a backed-up queue doesn't pile up redundant sweeps.
+        "recover-stuck-payments": {"task": "payments.recover_stuck", "schedule": 60.0,
+                                   "options": {"expires": 55}},
     },
     # Redis broker redelivers un-acked tasks after this; keep it far above the longest
     # task (5 s HTTP timeout) and retry countdowns (<= 10 s), or tasks run twice.

@@ -12,6 +12,8 @@ import random
 import time
 from dataclasses import dataclass
 
+from app.services.gateway_store import ChargeRecord, ChargeState, ChargeStore
+
 _rng = random.Random()
 
 
@@ -89,11 +91,64 @@ ADAPTERS = {"RAZORX": _razorx, "STRIPEIN": _stripein, "PAYFLOW": _payflow, "SWIF
 
 
 async def process_payment(gateway: str, amount: int, method: str,
-                          rng: random.Random | None = None, sleep=asyncio.sleep) -> GatewayResult:
+                          rng: random.Random | None = None, sleep=asyncio.sleep, *,
+                          reference: str | None = None, store: ChargeStore | None = None) -> GatewayResult:
+    """
+    Charge through a simulated gateway.
+
+    With `reference` + `store` (the payment path always passes both) the gateway behaves
+    like a real PSP with idempotency keys (D17): it records the outcome under the reference
+    BEFORE replying, so if we crash while the reply is in flight the outcome can still be
+    looked up with query_charge(). Re-sending a reference never charges twice: it returns
+    the recorded outcome. A reference that recovery voided refuses to charge.
+    """
     adapter = ADAPTERS.get(gateway)
     if adapter is None:
         raise ValueError(f"Unknown gateway: {gateway}")
-    return await adapter(amount, method, rng or _rng, sleep)
+    if reference is None or store is None:
+        return await adapter(amount, method, rng or _rng, sleep)
+
+    if (existing := await store.get(gateway, reference)) is not None:
+        return result_from_record(existing)
+    result = await adapter(amount, method, rng or _rng, sleep)
+    stored = await store.put_if_absent(gateway, reference, _record_from_result(result, amount))
+    return result_from_record(stored)
+
+
+def _record_from_result(result: GatewayResult, amount: int) -> ChargeRecord:
+    return ChargeRecord(
+        state=ChargeState.SUCCEEDED if result.success else ChargeState.FAILED, amount=amount,
+        gateway_txn_id=result.gateway_txn_id, fee_amount=result.fee_amount,
+        latency_ms=result.latency_ms, error=result.error,
+    )
+
+
+def result_from_record(record: ChargeRecord) -> GatewayResult:
+    if record.state == ChargeState.SUCCEEDED:
+        return GatewayResult(True, record.latency_ms or 0, gateway_txn_id=record.gateway_txn_id,
+                             fee_amount=record.fee_amount)
+    if record.state == ChargeState.VOIDED:
+        return GatewayResult(False, 0, error="charge_voided", retryable=False)
+    return GatewayResult(False, record.latency_ms or 0, error=record.error, retryable=False)
+
+
+# ---------------------------------------------------------------- status query + void (D17)
+async def query_charge(gateway: str, reference: str, store: ChargeStore) -> ChargeRecord | None:
+    """What does the gateway say happened to this reference? None = it never saw a charge."""
+    if gateway not in ADAPTERS:
+        raise ValueError(f"Unknown gateway: {gateway}")
+    return await store.get(gateway, reference)
+
+
+async def void_charge(gateway: str, reference: str, amount: int, store: ChargeStore) -> ChargeRecord:
+    """
+    Close a reference that has no outcome yet, so no in-flight request can charge it later.
+    Returns the record that now stands: VOIDED if we closed it first, otherwise the charge
+    outcome that beat us (which the caller must then honour, money may have moved).
+    """
+    if gateway not in ADAPTERS:
+        raise ValueError(f"Unknown gateway: {gateway}")
+    return await store.put_if_absent(gateway, reference, ChargeRecord(state=ChargeState.VOIDED, amount=amount))
 
 
 # ---------------------------------------------------------------- refunds (Step 6)
