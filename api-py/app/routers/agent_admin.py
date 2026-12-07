@@ -17,7 +17,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.agent_access import ALL_SCOPES, generate_key
+from app.core.agent_access import ADMIN_ONLY_SCOPES, ALL_SCOPES, generate_key
 from app.core.db import get_session
 from app.core.errors import AppError
 from app.core.http import json_body, pagination
@@ -47,6 +47,8 @@ async def create_agent_key(request: Request, merchant: CurrentMerchant = Depends
     if (not isinstance(scopes, list) or not scopes or not all(isinstance(s, str) for s in scopes)
             or not set(scopes) <= set(ALL_SCOPES)):
         raise AppError(f"scopes must be a non-empty list drawn from: {', '.join(ALL_SCOPES)}", 400)
+    if set(scopes) & ADMIN_ONLY_SCOPES and merchant.role != "ADMIN":
+        raise AppError(f"Only an ADMIN can grant: {', '.join(sorted(ADMIN_ONLY_SCOPES))}", 403)
 
     plaintext, prefix, digest = generate_key()
     key = AgentKey(merchant_id=merchant.id, name=name.strip(), key_prefix=prefix, key_hash=digest,

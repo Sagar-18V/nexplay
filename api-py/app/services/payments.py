@@ -28,7 +28,7 @@ from app.core.redis import get_redis
 from app.services.gateway_store import ChargeStore, RedisChargeStore
 from app.services.gateways import GatewayResult, process_payment
 from app.services.ledger import write_capture_entries
-from app.services.routing import FALLBACK_ORDER_BASE, route_payment
+from app.services.routing import FALLBACK_ORDER_BASE, active_policy, route_payment
 from app.services.webhooks import emit_webhook_event
 
 INT4_MAX = 2_147_483_647  # amount is INTEGER (paise); Express lets Prisma 500 above this
@@ -86,7 +86,7 @@ async def create_intent(session: AsyncSession, *, merchant_id: str, raw_amount, 
     if not isinstance(currency, str):
         raise AppError("currency must be a string", 400)
 
-    gateway = route_payment(method_enum.value, amount)
+    gateway = route_payment(method_enum.value, amount, weights=(await active_policy(session)).weights)
     intent = PaymentIntent(merchant_id=merchant_id, amount=amount, currency=currency, method=method_enum,
                            idempotency_key=key, metadata_=metadata)
     txn = Transaction(intent=intent, gateway=gateway, amount=amount, status=TransactionStatus.PENDING)
@@ -224,7 +224,8 @@ async def _attempt_with_fallback(session: AsyncSession, intent: PaymentIntent, f
         remaining = [g for g in FALLBACK_ORDER_BASE if g not in tried]
         if not remaining:
             break
-        gateway = route_payment(intent.method.value, intent.amount, exclude=tried) or remaining[0]
+        weights = (await active_policy(session)).weights
+        gateway = route_payment(intent.method.value, intent.amount, exclude=tried, weights=weights) or remaining[0]
     return _Attempts(txn, result, tried, True)
 
 

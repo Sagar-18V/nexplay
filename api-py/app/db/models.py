@@ -17,14 +17,14 @@ import uuid
 from datetime import date, datetime, timezone
 from typing import Any
 
-from sqlalchemy import BigInteger, Boolean, Date, ForeignKey, Index, Integer, MetaData, Text
+from sqlalchemy import BigInteger, Boolean, Date, ForeignKey, Index, Integer, MetaData, Text, text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TIMESTAMP
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from app.db.enums import (
     DiscrepancyStatus, DiscrepancyType, Gateway, LedgerAccount, LedgerEntryType,
     AgentAuditOutcome, PaymentMethod, PaymentStatus, ReconJobStatus, ReconRunStatus, ReconStatus,
-    RefundApprovalStatus, RefundStatus, Role, SettlementStatus, TransactionStatus, WebhookStatus, pg_enum,
+    RefundApprovalStatus, RefundStatus, Role, RoutingPolicyStatus, SettlementStatus, TransactionStatus, WebhookStatus, pg_enum,
 )
 
 
@@ -387,4 +387,48 @@ class AgentAuditLog(Base):
     idempotency_key: Mapped[str | None] = mapped_column("idempotencyKey", Text)
     duration_ms: Mapped[int] = mapped_column("durationMs", Integer)
     request_id: Mapped[str | None] = mapped_column("requestId", Text)
+    created_at: Mapped[datetime] = created_at()
+
+
+# ============================================================== routing policy (Alembic 0004)
+class RoutingPolicy(Base):
+    """
+    One version of the gateway weights route_payment uses. Weights used to be constants in
+    services/routing.py; as data they can be proposed (by an admin or an AI agent), reviewed,
+    approved, and restored, and every change has an author, a reason and a timestamp.
+
+    `weights` is {method: [{"gateway": ..., "weight": ...}, ...]}: a LIST per method, not an
+    object, because JSONB sorts object keys and the order decides who wins a roll that lands
+    exactly on a boundary (the Express port depends on it).
+
+    `version` is assigned when a row becomes ACTIVE (1, 2, 3, ...), so versions are the
+    history of what actually routed traffic. Proposals carry `basedOnVersion`: approving a
+    proposal written against an older version is refused, so a stale suggestion can never
+    silently overwrite a newer decision. A partial unique index allows one ACTIVE row.
+    """
+    __tablename__ = "routing_policies"
+    __table_args__ = (
+        Index("routing_policies_version_key", "version", unique=True),
+        Index("routing_policies_one_active_key", "status", unique=True,
+              postgresql_where=text("status = 'ACTIVE'::\"RoutingPolicyStatus\"")),
+        Index("routing_policies_proposedBy_idempotencyKey_key", "proposedBy", "idempotencyKey", unique=True),
+        Index("routing_policies_status_createdAt_idx", "status", "createdAt"),
+    )
+
+    id: Mapped[str] = pk()
+    version: Mapped[int | None] = mapped_column("version", Integer)
+    status: Mapped[RoutingPolicyStatus] = mapped_column(
+        "status", pg_enum(RoutingPolicyStatus), default=RoutingPolicyStatus.PROPOSED
+    )
+    weights: Mapped[Any] = mapped_column("weights", JSONB)
+    rationale: Mapped[str] = mapped_column("rationale", Text)
+    based_on_version: Mapped[int | None] = mapped_column("basedOnVersion", Integer)
+    proposed_by: Mapped[str | None] = mapped_column("proposedBy", Text, fk("merchants.id"))
+    agent_key_id: Mapped[str | None] = mapped_column("agentKeyId", Text, fk("agent_keys.id"))
+    idempotency_key: Mapped[str | None] = mapped_column("idempotencyKey", Text)
+    restored_from: Mapped[str | None] = mapped_column("restoredFrom", Text)
+    decided_by: Mapped[str | None] = mapped_column("decidedBy", Text)
+    decision_note: Mapped[str | None] = mapped_column("decisionNote", Text)
+    decided_at: Mapped[datetime | None] = mapped_column("decidedAt", TS)
+    activated_at: Mapped[datetime | None] = mapped_column("activatedAt", TS)
     created_at: Mapped[datetime] = created_at()

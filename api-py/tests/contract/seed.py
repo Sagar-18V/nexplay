@@ -25,8 +25,10 @@ from app.db.enums import (
 )
 from app.db.models import (
     Base, GatewayStat, LedgerEntry, Merchant, PaymentIntent, ReconciliationDiscrepancy,
-    ReconciliationGatewayJob, ReconciliationRun, Refund, Transaction, WebhookLog,
+    ReconciliationGatewayJob, ReconciliationRun, Refund, RoutingPolicy, Transaction, WebhookLog,
 )
+from app.db.enums import RoutingPolicyStatus
+from app.services.routing import DEFAULT_WEIGHTS, weights_to_json
 
 PASSWORD = "password123"
 T0 = datetime(2026, 9, 1, 9, 0, 0)
@@ -42,6 +44,7 @@ def at(minutes: int) -> datetime:
 
 
 ALPHA, BETA, ADMIN = sid(1), sid(2), sid(3)
+V1_POLICY = "routing-policy-v1"
 SEED_EMAILS = {"alpha@nexpay.test", "beta@nexpay.test", "admin@nexpay.test"}
 
 
@@ -166,6 +169,11 @@ def build() -> list:
         GatewayStat(id=sid(92), gateway=G.RAZORX, method=PM.UPI, success_count=0, failure_count=0,
                     avg_latency_ms=0, last_updated=at(11)),
     ]
+
+    # --- Routing policy v1 (what Alembic 0004 seeds; TRUNCATE above removed it) ------------
+    rows.append(RoutingPolicy(id=V1_POLICY, version=1, status=RoutingPolicyStatus.ACTIVE,
+                              weights=weights_to_json(DEFAULT_WEIGHTS), rationale="Initial weights.",
+                              activated_at=at(0), created_at=at(0)))
     return rows
 
 
