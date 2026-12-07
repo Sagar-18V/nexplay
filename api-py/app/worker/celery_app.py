@@ -23,7 +23,7 @@ def _broker_url(url: str) -> str:
     return url
 
 
-celery_app = Celery("nexpay", broker=_broker_url(get_settings().redis_url), include=["app.worker.tasks", "app.worker.refund_tasks", "app.worker.recon_tasks", "app.worker.recovery_tasks"])
+celery_app = Celery("nexpay", broker=_broker_url(get_settings().redis_url), include=["app.worker.tasks", "app.worker.refund_tasks", "app.worker.recon_tasks", "app.worker.recovery_tasks", "app.worker.outbox_tasks"])
 
 celery_app.conf.update(
     task_serializer="json",
@@ -42,6 +42,7 @@ celery_app.conf.update(
         "recon.daily": {"queue": "recon"},
         # Ops queue: recovery is reconciliation against the gateway, just per intent.
         "payments.recover_stuck": {"queue": "recon"},
+        "outbox.relay": {"queue": "recon"},
     },
     # Replaces the BullMQ repeatable job '0 2 * * *' that was never registered (D18).
     timezone="UTC",
@@ -57,6 +58,14 @@ celery_app.conf.update(
     broker_transport_options={"visibility_timeout": 3600},
     broker_connection_retry_on_startup=True,
 )
+
+# Phase 4 (opt-in): relay the transactional outbox to Kafka every couple of seconds. Only
+# scheduled when the outbox is on, so a deployment without Kafka never tries to reach one.
+# Overlapping runs are harmless: the relay holds an advisory lock and a second run exits.
+if get_settings().outbox_enabled:
+    _every = get_settings().outbox_relay_interval_s
+    celery_app.conf.beat_schedule["relay-outbox"] = {
+        "task": "outbox.relay", "schedule": _every, "options": {"expires": max(_every * 5, 10)}}
 
 if get_settings().redis_url.startswith("rediss://"):
     celery_app.conf.broker_use_ssl = {"ssl_cert_reqs": ssl.CERT_REQUIRED}

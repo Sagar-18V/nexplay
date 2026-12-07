@@ -8,6 +8,10 @@ x-api-env: &api-env
   environment:
     DATABASE_URL: postgresql://nexpay:nexpay_dev@postgres:5432/nexpay
     REDIS_URL: redis://redis:6379
+    # Transaction event stream (Phase 4). Off unless you start the `events` profile with
+    # OUTBOX_ENABLED=1; see docs/events.md.
+    OUTBOX_ENABLED: ${OUTBOX_ENABLED:-0}
+    KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
 
 services:
   postgres:
@@ -169,6 +173,48 @@ services:
       ollama-pull:
         condition: service_completed_successfully
 
+  # ---- Transaction events (opt-in: `OUTBOX_ENABLED=1 docker compose --profile events up -d`)
+  # Redpanda speaks the Kafka protocol in one container (no ZooKeeper). Containers reach it
+  # at redpanda:9092; tools on your machine (FraudRadar, kcat) at localhost:19092.
+  # The API writes events to its outbox table whether or not Kafka is up; the beat relay
+  # publishes them once it is, so the broker is never in the payment path.
+  redpanda:
+    profiles: ["events"]
+    image: redpandadata/redpanda:v26.3.1
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
+    ports:
+      - "127.0.0.1:19092:19092"
+    volumes:
+      - redpanda:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -q 'Healthy:.*true'"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Creates the topic with explicit partitions and retention instead of relying on
+  # auto-create (1 partition). Messages are keyed by merchant id, so a merchant's events
+  # stay ordered within its partition. Idempotent: an existing topic is left alone.
+  redpanda-topics:
+    profiles: ["events"]
+    image: redpandadata/redpanda:v26.3.1
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        rpk topic create nexpay.transactions.v1 -X brokers=redpanda:9092 -p 6 -r 1
+        -c retention.ms=604800000 -c cleanup.policy=delete || true
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    restart: "no"
+
 volumes:
   pgdata:
   ollama:
+  redpanda:

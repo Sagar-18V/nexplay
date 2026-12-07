@@ -11,6 +11,9 @@
   GET  /v1/agent/routing/stats           get_routing_stats      routing:read     (ADMIN keys)
   POST /v1/agent/routing/proposals       propose_routing_policy routing:propose  (idempotent,
                                                                                   human approval)
+  POST /v1/agent/fraud/flags             flag_transaction       fraud:flag       (ADMIN keys,
+                                                                                  idempotent per
+                                                                                  txn + source)
 
 Authenticated with an agent key (`Authorization: Bearer npk_...`), never a merchant JWT,
 and every call is audited (see app/core/agent_access.py).
@@ -24,7 +27,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.agent_access import (
-    LEDGER_READ, PAYMENTS_READ, PAYMENTS_WRITE, REFUNDS_REQUEST, ROUTING_PROPOSE, ROUTING_READ, agent_call,
+    FRAUD_FLAG, LEDGER_READ, PAYMENTS_READ, PAYMENTS_WRITE, REFUNDS_REQUEST, ROUTING_PROPOSE, ROUTING_READ, agent_call,
 )
 from app.core.db import get_session
 from app.core.errors import AppError
@@ -32,6 +35,7 @@ from app.core.http import RawError, json_body
 from app.core.serialization import to_json
 from app.db.enums import LedgerEntryType, PaymentStatus, RefundApprovalStatus
 from app.db.models import LedgerEntry, PaymentIntent, Refund, RefundApproval, RoutingPolicy, Transaction
+from app.services import fraud_flags
 from app.services import payments as payment_service
 from app.services import refunds as refund_service
 from app.services import routing as routing_service
@@ -333,3 +337,18 @@ def _proposal_response(row: RoutingPolicy, *, replayed: bool) -> JSONResponse:
     return JSONResponse({"success": True, "data": {**to_json(row), "replayed": replayed,
                                                    "note": notes[row.status.value]}},
                         status_code=200 if replayed else 202)
+
+
+# ====================================================================== fraud flags
+# FraudRadar's way back in. It scored a transaction.settled event as anomalous; the flag
+# goes to a human review queue (/v1/fraud/flags). Nothing here blocks or refunds anything.
+@router.post("/fraud/flags")
+async def flag_transaction(request: Request, session: AsyncSession = Depends(get_session)):
+    async with agent_call(request, session, tool="flag_transaction", scope=FRAUD_FLAG, tier="write") as call:
+        body = await json_body(request)
+        call.args = {k: body.get(k) for k in ("transactionId", "source", "score", "reasons", "eventId") if k in body}
+        data = fraud_flags.parse_flag(body)
+        flag, created = await fraud_flags.create_flag(session, data, agent_key_id=call.principal.key_id)
+        call.status = 201 if created else 200
+        return JSONResponse(status_code=call.status, content={
+            "success": True, "data": to_json(flag), "replayed": not created})

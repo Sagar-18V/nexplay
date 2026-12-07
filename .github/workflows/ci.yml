@@ -1,9 +1,11 @@
 # CI: every push to main and every pull request runs the whole test pyramid.
 #
 #   backend-unit         pytest tests/unit                       (no services)
-#   backend-integration  Alembic migrate + `alembic check` + schema-drift tests   (Postgres)
-#   contract-e2e         live API + Celery worker, 101 contract tests, then the MCP server
-#                        end to end over stdio with a real agent key            (Postgres + Redis)
+#   backend-integration  Alembic migrate + `alembic check` + schema-drift + outbox tests
+#                                                                    (Postgres + Redpanda)
+#   contract-e2e         live API + Celery worker and beat with the event stream on, contract
+#                        tests, the event loop through Kafka to a reference fraud consumer,
+#                        then the MCP server end to end over stdio   (Postgres + Redis + Redpanda)
 #   mcp-server           MCP server unit tests                   (no services)
 #   ai-service           AI service unit tests, fake LLM          (no services)
 #                        (+ its live end-to-end run inside contract-e2e)
@@ -25,6 +27,7 @@ concurrency:
 
 env:
   PYTHON_VERSION: "3.12"   # matches api-py/Dockerfile
+  REDPANDA_IMAGE: redpandadata/redpanda:v26.3.1   # same as docker-compose.yml
   NODE_VERSION: "22"
   # Same values docker-compose.yml uses; CI-only throwaway secrets.
   DATABASE_URL: postgresql://nexpay:nexpay_dev@localhost:5432/nexpay
@@ -75,14 +78,28 @@ jobs:
           cache: pip
           cache-dependency-path: api-py/requirements*.txt
       - run: pip install -r requirements-dev.txt
+      - name: Start Redpanda (Kafka API on localhost:9092)
+        run: |
+          docker run -d --name redpanda --network host "$REDPANDA_IMAGE" redpanda start \
+            --mode dev-container --smp 1 \
+            --kafka-addr PLAINTEXT://0.0.0.0:9092 --advertise-kafka-addr PLAINTEXT://localhost:9092
+          for i in $(seq 60); do
+            # Healthy is not enough: wait until it accepts an idempotent produce.
+            docker exec redpanda rpk cluster health 2>/dev/null | grep -q 'Healthy:.*true' \
+              && echo ready | docker exec -i redpanda rpk topic produce ci-warmup --allow-auto-topic-creation >/dev/null 2>&1 \
+              && exit 0
+            sleep 1
+          done
+          docker logs redpanda; exit 1
       - name: Migrate a fresh database (same entry point as the compose `migrate` service)
         run: python -m app.ops.migrate
       - name: alembic check (models and migrations agree, no pending autogenerate)
         run: alembic check
-      - name: Schema-drift tests
-        run: pytest tests/integration -q
+      - name: Schema-drift, recovery and outbox tests (outbox round trip through Redpanda)
+        run: pytest tests/integration -q -rs
         env:
           TEST_DATABASE_URL: ${{ env.DATABASE_URL }}
+          TEST_KAFKA_BOOTSTRAP: localhost:9092
       - name: Round-trip every migration after the baseline (downgrade, upgrade, check)
         # 0001 is the adopted Prisma schema and deliberately has no downgrade.
         run: alembic downgrade 0001_prisma_baseline && alembic upgrade head && alembic check
@@ -108,6 +125,9 @@ jobs:
           --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       API_URL: http://localhost:8000
+      OUTBOX_ENABLED: "1"
+      KAFKA_BOOTSTRAP_SERVERS: localhost:9092
+      OUTBOX_RELAY_INTERVAL_S: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -121,15 +141,30 @@ jobs:
       - name: Install API
         working-directory: api-py
         run: pip install -r requirements-dev.txt
+      - name: Start Redpanda (Kafka API on localhost:9092)
+        run: |
+          docker run -d --name redpanda --network host "$REDPANDA_IMAGE" redpanda start \
+            --mode dev-container --smp 1 \
+            --kafka-addr PLAINTEXT://0.0.0.0:9092 --advertise-kafka-addr PLAINTEXT://localhost:9092
+          for i in $(seq 60); do
+            # Healthy is not enough: wait until it accepts an idempotent produce.
+            docker exec redpanda rpk cluster health 2>/dev/null | grep -q 'Healthy:.*true' \
+              && echo ready | docker exec -i redpanda rpk topic produce ci-warmup --allow-auto-topic-creation >/dev/null 2>&1 \
+              && exit 0
+            sleep 1
+          done
+          docker logs redpanda; exit 1
       - name: Migrate
         working-directory: api-py
         run: python -m app.ops.migrate
-      - name: Start API and Celery worker
+      - name: Start API, Celery worker and beat
         working-directory: api-py
         run: |
           nohup uvicorn app.main:app --host 127.0.0.1 --port 8000 > "$RUNNER_TEMP/api.log" 2>&1 &
           nohup celery -A app.worker.celery_app worker -Q webhooks,refunds,recon -c 4 -l INFO \
             > "$RUNNER_TEMP/worker.log" 2>&1 &
+          nohup celery -A app.worker.celery_app beat -l INFO -s "$RUNNER_TEMP/beat-schedule" \
+            > "$RUNNER_TEMP/beat.log" 2>&1 &
           for i in $(seq 60); do
             curl -sf "$API_URL/v1/health" && exit 0
             sleep 1
@@ -143,6 +178,12 @@ jobs:
           CONTRACT_DATABASE_URL: ${{ env.DATABASE_URL }}
           CONTRACT_REDIS_URL: ${{ env.REDIS_URL }}
           CONTRACT_ALLOW_RESET: "1"
+      - name: Event stream end to end (payments -> outbox -> Kafka -> reference consumer -> flags)
+        working-directory: api-py
+        run: pytest tests/events -q -rs
+        env:
+          EVENTS_E2E_API_URL: ${{ env.API_URL }}
+          EVENTS_E2E_KAFKA: localhost:9092
       - name: Install MCP server (own venv; its deps differ from the API's)
         run: |
           python -m venv "$RUNNER_TEMP/mcp-venv"
@@ -179,6 +220,7 @@ jobs:
           path: |
             ${{ runner.temp }}/api.log
             ${{ runner.temp }}/worker.log
+            ${{ runner.temp }}/beat.log
 
   mcp-server:
     name: MCP server unit tests
