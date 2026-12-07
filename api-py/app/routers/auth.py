@@ -18,6 +18,7 @@ from app.core.config import get_settings
 from app.core.db import get_session
 from app.core.errors import AppError
 from app.core.http import RawError, js_truthy, json_body
+from app.core.outbound import UnsafeWebhookURL, validate_webhook_url
 from app.core.security import (
     REFRESH_TOKEN_TTL_S, CurrentMerchant, authenticate, consume_refresh_token,
     create_access_token, hash_password, issue_refresh_token, require_role,
@@ -76,6 +77,13 @@ async def register(request: Request, session: AsyncSession = Depends(get_session
     if not isinstance(name, str):
         # Express passes a non-string name to Prisma and returns a 500 (D7). Fail cleanly.
         raise RawError(400, "name, email and password are required")
+
+    if js_truthy(webhook_url):
+        # D16: the worker will POST to this URL from inside our network.
+        try:
+            webhook_url = validate_webhook_url(webhook_url)
+        except UnsafeWebhookURL as exc:
+            raise RawError(400, str(exc)) from None
 
     if await session.scalar(select(Merchant.id).where(Merchant.email == email)):
         raise AppError("Email already registered", 409)

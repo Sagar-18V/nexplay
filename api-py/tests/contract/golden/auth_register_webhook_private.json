@@ -1,0 +1,10 @@
+{
+  "body": {
+    "message": "webhookUrl must point to a public address",
+    "success": false
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "status": 400
+}

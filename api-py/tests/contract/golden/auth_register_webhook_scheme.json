@@ -1,0 +1,10 @@
+{
+  "body": {
+    "message": "webhookUrl must be an http(s) URL",
+    "success": false
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "status": 400
+}
