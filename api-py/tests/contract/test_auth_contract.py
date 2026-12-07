@@ -1,4 +1,6 @@
 """Auth contracts — the routes Step 3 moves to FastAPI."""
+import pytest
+
 from tests.contract.conftest import bearer, unique_email
 from tests.contract.harness import assert_contract
 from tests.contract.seed import PASSWORD, SEED_EMAILS
@@ -29,6 +31,24 @@ def test_register_short_password(api):
 def test_register_invalid_email(api):
     r = api.post("/v1/auth/register", json={"name": "A", "email": "not-an-email", "password": PASSWORD})
     assert_contract("auth_register_invalid_email", r)
+
+
+@pytest.mark.parametrize("url,golden", [
+    ("http://169.254.169.254/latest/meta-data/", "auth_register_webhook_private"),
+    ("http://redis:6379/", "auth_register_webhook_private"),
+    ("gopher://127.0.0.1:6379/_FLUSHALL", "auth_register_webhook_scheme"),
+])
+def test_register_rejects_unsafe_webhook_url(api, url, golden):
+    # D16: the worker POSTs to this URL from inside our network (SSRF).
+    r = api.post("/v1/auth/register", json={"name": "A", "email": unique_email(), "password": PASSWORD,
+                                            "webhookUrl": url})
+    assert_contract(golden, r)
+
+
+def test_register_accepts_public_webhook_url(api):
+    r = api.post("/v1/auth/register", json={"name": "A", "email": unique_email(), "password": PASSWORD,
+                                            "webhookUrl": "https://hooks.example.com/nexpay"})
+    assert r.status_code == 201 and r.json()["data"]["webhookUrl"] == "https://hooks.example.com/nexpay"
 
 
 def test_register_duplicate_email(api):

@@ -1,7 +1,9 @@
 """
 GET /v1/metrics — port of metrics.routes.js.
 
-Unauthenticated today (finding D3); preserved for parity, ADMIN-gate it next.
+Requires a valid access token (finding D3: Express served it to anyone). Any role may
+read it: the dashboard and routing pages every merchant sees are built from it, and it
+holds platform aggregates only (gateway success rates, queue depths), no tenant rows.
 
 Queue section, same shape as Express's BullMQ getJobCounts() so the dashboard works
 unchanged, but sourced from what exists after Step 7:
@@ -25,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
 from app.core.redis import get_redis
+from app.core.security import CurrentMerchant, authenticate
 from app.core.serialization import iso_js
 from app.db.enums import ReconJobStatus, RefundStatus, WebhookStatus
 from app.db.models import GatewayStat, ReconciliationGatewayJob, Refund, WebhookLog
@@ -96,7 +99,10 @@ async def queue_counts(session: AsyncSession) -> dict[str, dict[str, int]]:
 
 @router.get("/v1/metrics")
 @router.get("/v1/metrics/", include_in_schema=False)  # Express routes match with or without slash
-async def metrics(session: AsyncSession = Depends(get_session)):
+async def metrics(
+    session: AsyncSession = Depends(get_session),
+    _merchant: CurrentMerchant = Depends(authenticate),
+):
     stats = await session.scalars(select(GatewayStat))  # findMany() with no orderBy: same SQL
     gateways = [{
         "gateway": g.gateway.value,

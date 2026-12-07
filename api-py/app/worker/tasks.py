@@ -10,6 +10,11 @@ system sent a webhook:
   * after the last attempt: webhook_logs.status = FAILED (the dead-letter view that
     GET /v1/webhooks/failed reads)
 
+SSRF guard (finding D16): the URL is resolved and every address checked before each
+attempt, and the request goes to the vetted IP (see app/core/outbound.py). A blocked
+destination is dead-lettered at once: retrying can't make an internal address safe.
+Redirects are not followed.
+
 Delivery is at-least-once (acks_late). The `id` field is the receiver's dedup key, and
 an already-DELIVERED log is skipped, so a redelivered task is harmless.
 """
@@ -24,6 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import joinedload
 
 from app.core.observability import _now_iso, log_json
+from app.core.outbound import UnsafeWebhookURL, resolve_webhook_target
 from app.core.serialization import iso_js
 from app.db.enums import WebhookStatus
 from app.db.models import WebhookLog, utcnow_ms
@@ -37,6 +43,10 @@ TIMEOUT_S = 5
 
 class DeliveryFailed(Exception):
     pass
+
+
+class DeliveryBlocked(Exception):
+    """Destination refused by the SSRF guard. Not retried."""
 
 
 def canonical_body(log: WebhookLog) -> bytes:
@@ -56,6 +66,11 @@ def sign(body: bytes, api_key: str) -> str:
 def deliver_webhook(self: Task, webhook_log_id: str) -> str:
     try:
         return _deliver(webhook_log_id)
+    except DeliveryBlocked as exc:
+        log_json({"level": "warn", "task": "webhooks.deliver", "webhookLogId": webhook_log_id,
+                  "message": f"webhook destination blocked: {exc}", "timestamp": _now_iso()}, stream=sys.stderr)
+        _mark_failed(webhook_log_id, str(exc))
+        return "blocked"
     except DeliveryFailed as exc:
         attempt = self.request.retries + 1
         if attempt >= MAX_ATTEMPTS:
@@ -92,7 +107,19 @@ def _deliver(webhook_log_id: str) -> str:
             "X-NexPay-Event": log.event,
         }
         try:
-            resp = httpx.post(log.merchant.webhook_url, content=body, headers=headers, timeout=TIMEOUT_S)
+            target = resolve_webhook_target(log.merchant.webhook_url)
+        except UnsafeWebhookURL as exc:
+            raise DeliveryBlocked(str(exc)) from exc
+        except OSError as exc:  # DNS failure: transient, retry like a connect error
+            raise DeliveryFailed(f"{type(exc).__name__}: {exc}") from exc
+
+        headers["Host"] = target.host_header
+        extensions = {"sni_hostname": target.sni_hostname} if target.sni_hostname else {}
+        try:
+            # trust_env=False: an HTTP(S)_PROXY in the worker's env would re-resolve the
+            # name itself and bypass the pinned address.
+            with httpx.Client(timeout=TIMEOUT_S, follow_redirects=False, trust_env=False) as client:
+                resp = client.post(target.url, content=body, headers=headers, extensions=extensions)
         except httpx.HTTPError as exc:
             raise DeliveryFailed(f"{type(exc).__name__}: {exc}") from exc
         if not 200 <= resp.status_code < 300:

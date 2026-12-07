@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     frontend_url: str | None = None
     node_env: str = "development"  # same var Express reads; "production" adds Secure to cookies
     service_name: str = "nexpay-api-py"
+    # D16: webhook URLs that resolve to private/loopback/link-local addresses are refused.
+    # Local development only (e.g. a receiver on localhost); never set in production.
+    webhook_allow_private_networks: bool = False
 
 
 @lru_cache

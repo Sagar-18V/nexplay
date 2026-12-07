@@ -157,7 +157,7 @@ def test_webhook_redeliver_already_delivered(api, tokens):
 
 
 # ---------------- metrics ----------------
-def test_metrics(api):
+def test_metrics(api, tokens):
     import os
 
     from tests.contract.seed import reset_gateway_stats
@@ -169,13 +169,15 @@ def test_metrics(api):
         body["data"]["queues"] = {q: sorted(c) for q, c in body["data"]["queues"].items()}
         return body
 
-    assert_contract("metrics", api.get("/v1/metrics"), _stable)
+    # D3: authenticated now. Any role reads it (it drives every merchant's dashboard).
+    assert_contract("metrics", api.get("/v1/metrics", headers=bearer(tokens["alpha"])), _stable)
 
 
 # ---------------- auth applied to every protected route ----------------
 def test_protected_routes_require_auth(api):
     routes = [("GET", "/v1/payments/intents"), ("GET", "/v1/refunds"),
-              ("GET", "/v1/reconciliation/runs"), ("GET", "/v1/webhooks/failed")]
+              ("GET", "/v1/reconciliation/runs"), ("GET", "/v1/webhooks/failed"),
+              ("GET", "/v1/metrics")]  # D3: was public in Express
     for method, path in routes:
         r = api.request(method, path)
         name = "unauth_" + path.strip("/").replace("/", "_")
