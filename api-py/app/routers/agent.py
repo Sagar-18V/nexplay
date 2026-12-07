@@ -7,6 +7,10 @@
                                                                                   human approval)
   GET  /v1/agent/ledger                  query_ledger           ledger:read
   GET  /v1/agent/me                      whoami                 (any valid key)
+  GET  /v1/agent/routing/policy          get_routing_policy     routing:read     (ADMIN keys)
+  GET  /v1/agent/routing/stats           get_routing_stats      routing:read     (ADMIN keys)
+  POST /v1/agent/routing/proposals       propose_routing_policy routing:propose  (idempotent,
+                                                                                  human approval)
 
 Authenticated with an agent key (`Authorization: Bearer npk_...`), never a merchant JWT,
 and every call is audited (see app/core/agent_access.py).
@@ -20,16 +24,17 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.agent_access import (
-    LEDGER_READ, PAYMENTS_READ, PAYMENTS_WRITE, REFUNDS_REQUEST, agent_call,
+    LEDGER_READ, PAYMENTS_READ, PAYMENTS_WRITE, REFUNDS_REQUEST, ROUTING_PROPOSE, ROUTING_READ, agent_call,
 )
 from app.core.db import get_session
 from app.core.errors import AppError
 from app.core.http import RawError, json_body
 from app.core.serialization import to_json
 from app.db.enums import LedgerEntryType, PaymentStatus, RefundApprovalStatus
-from app.db.models import LedgerEntry, PaymentIntent, Refund, RefundApproval, Transaction
+from app.db.models import LedgerEntry, PaymentIntent, Refund, RefundApproval, RoutingPolicy, Transaction
 from app.services import payments as payment_service
 from app.services import refunds as refund_service
+from app.services import routing as routing_service
 from app.services.webhooks import emit_webhook_event
 
 router = APIRouter(prefix="/v1/agent")
@@ -264,3 +269,67 @@ async def query_ledger(request: Request, session: AsyncSession = Depends(get_ses
                         "balanced": debits == credits, "entryCount": count},
             "meta": {"limit": limit, "returned": len(entries)},
         }}
+
+
+# ====================================================================== routing policy
+# The routing-policy agent's tools. It reads stats and the active weights, and PROPOSES new
+# weights; a human approves them via POST /v1/routing/policies/{id}/approve. The proposal
+# passes the same validation as an admin's. An agent key can't reach the approve route.
+@router.get("/routing/policy")
+async def get_routing_policy(request: Request, session: AsyncSession = Depends(get_session)):
+    async with agent_call(request, session, tool="get_routing_policy", scope=ROUTING_READ):
+        return {"success": True, "data": await routing_service.active_policy_view(session)}
+
+
+@router.get("/routing/stats")
+async def get_routing_stats(request: Request, session: AsyncSession = Depends(get_session)):
+    async with agent_call(request, session, tool="get_routing_stats", scope=ROUTING_READ) as call:
+        window = request.query_params.get("windowMinutes")
+        call.args = {"windowMinutes": window} if window is not None else None
+        return {"success": True,
+                "data": await routing_service.gateway_stats(session, routing_service.parse_window(window))}
+
+
+@router.post("/routing/proposals")
+async def propose_routing_policy(request: Request, session: AsyncSession = Depends(get_session)):
+    async with agent_call(request, session, tool="propose_routing_policy", scope=ROUTING_PROPOSE,
+                          tier="write") as call:
+        call.idempotency_key = request.headers.get("idempotency-key")
+        body = await json_body(request)
+        call.args = {k: body.get(k) for k in ("weights", "rationale") if k in body}
+        key = _idempotency_key(request)
+        merchant_id = call.principal.merchant_id
+
+        if (existing := await _find_proposal(session, merchant_id, key)) is not None:
+            return _proposal_response(existing, replayed=True)
+        weights = routing_service.parse_weights(body.get("weights"))
+        rationale = routing_service.parse_rationale(body.get("rationale"), required=True)
+        proposal = await routing_service.create_proposal(
+            session, weights=weights, rationale=rationale, proposed_by=merchant_id,
+            agent_key_id=call.principal.key_id, idempotency_key=key)
+        try:
+            await session.commit()
+        except IntegrityError:
+            await session.rollback()          # a concurrent retry with the same key won
+            if (existing := await _find_proposal(session, merchant_id, key)) is not None:
+                return _proposal_response(existing, replayed=True)
+            raise
+        call.status = 202
+        return _proposal_response(proposal, replayed=False)
+
+
+async def _find_proposal(session: AsyncSession, merchant_id: str, key: str) -> RoutingPolicy | None:
+    return await session.scalar(select(RoutingPolicy).where(
+        RoutingPolicy.proposed_by == merchant_id, RoutingPolicy.idempotency_key == key))
+
+
+def _proposal_response(row: RoutingPolicy, *, replayed: bool) -> JSONResponse:
+    notes = {
+        "PROPOSED": "Waiting for a human to approve. Routing has not changed.",
+        "ACTIVE": f"Approved: this is routing version {row.version}.",
+        "SUPERSEDED": f"Was approved as version {row.version}; a later version has replaced it.",
+        "REJECTED": "Rejected by a human. Routing did not change.",
+    }
+    return JSONResponse({"success": True, "data": {**to_json(row), "replayed": replayed,
+                                                   "note": notes[row.status.value]}},
+                        status_code=200 if replayed else 202)

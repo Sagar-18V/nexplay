@@ -8,7 +8,7 @@ from app.core.db import dispose_engine, init_engine
 from app.core.errors import register_error_handlers
 from app.core.observability import RequestContextMiddleware
 from app.core.redis import close_redis, init_redis
-from app.routers import agent, agent_admin, auth, health, metrics, payments, reconciliation, refunds, webhooks
+from app.routers import agent, agent_admin, auth, health, metrics, payments, reconciliation, refunds, routing, webhooks
 
 
 @asynccontextmanager
@@ -41,6 +41,7 @@ def create_app() -> FastAPI:
         app.include_router(r.router)
     app.include_router(agent.router)          # /v1/agent/*: the MCP server's backend (agent keys)
     app.include_router(agent_admin.router)    # keys, refund approvals, audit log (merchant JWT)
+    app.include_router(routing.router)        # versioned gateway weights (Alembic 0004)
     return app
 
 

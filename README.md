@@ -23,11 +23,32 @@ cd frontend && npm install && npm run dev
 
 | Path | What |
 |---|---|
-| `api-py/app/routers` | HTTP API (`/v1/auth`, `/v1/payments`, `/v1/refunds`, `/v1/webhooks`, `/v1/reconciliation`, `/v1/metrics`, `/v1/agent`, `/v1/agent-keys`, `/v1/agent-approvals`, `/v1/agent-audit`) |
+| `api-py/app/routers` | HTTP API (`/v1/auth`, `/v1/payments`, `/v1/refunds`, `/v1/webhooks`, `/v1/reconciliation`, `/v1/metrics`, `/v1/routing`, `/v1/agent`, `/v1/agent-keys`, `/v1/agent-approvals`, `/v1/agent-audit`) |
 | `api-py/app/services` | payments, refunds, gateways, routing, ledger, reconciliation engine |
+| `api-py/app/services/routing.py` | weighted gateway selection; weights are a versioned **routing policy** (propose, human approve, restore) |
 | `api-py/app/core/agent_access.py` | agent keys, scopes, per-key rate limits, audit log |
 | `mcp-server` | `nexpay-mcp`: 4 MCP tools over `/v1/agent` (stdio or Streamable HTTP) |
 | `api-py/app/worker` | Celery tasks: webhook delivery, refunds, reconciliation, beat schedule |
-| `api-py/migrations` | Alembic (0001 = Prisma baseline, 0002 = per-merchant idempotency keys, 0003 = agent keys, refund approvals, audit log) |
+| `api-py/migrations` | Alembic (0001 = Prisma baseline, 0002 = per-merchant idempotency keys, 0003 = agent keys, refund approvals, audit log, 0004 = routing policy versions) |
 | `gateway/nginx.conf` | edge proxy |
 | `examples/webhook-receiver` | merchant-side signature verification |
+
+## Routing policy
+
+Gateway weights used to be constants in code. They are now rows in `routing_policies`:
+one `ACTIVE` version at a time (a partial unique index enforces it), and every change is a
+proposal with a rationale that an ADMIN approves. Version 1 is the old constants, so
+behaviour is unchanged until someone approves a new version.
+
+- **Who can change it:** ADMIN only (`POST /v1/routing/policies`, `/approve`, `/reject`, `/restore`).
+  Routing is platform-wide, so merchants can read it but not change it.
+- **Agents propose, humans decide:** an agent key with `routing:propose` (only an ADMIN can
+  mint one) calls `POST /v1/agent/routing/proposals`. It can't approve: that needs a JWT.
+- **No silent overwrite:** a proposal records the version it was written against; if another
+  version was approved since, approval returns 409 and asks for a fresh proposal.
+- **Rollback appends:** `restore` copies an old version's weights into a new version, so the
+  history always reads forward.
+- **Hot path:** the active weights are cached in-process for 5 s; approving clears the cache
+  in that process, and other processes pick the change up within 5 s.
+- **Signals:** `GET /v1/routing/stats?windowMinutes=60` gives success rate and p50/p95 latency
+  per gateway and method from recent transactions, next to each cell's current weight.

@@ -43,4 +43,5 @@ def test_metadata_values_never_reach_the_audit_log():
 
 def test_scope_names_are_stable():
     # MCP tool registration and stored keys depend on these exact strings.
-    assert ALL_SCOPES == ("payments:write", "payments:read", "refunds:request", "ledger:read")
+    assert ALL_SCOPES == ("payments:write", "payments:read", "refunds:request", "ledger:read",
+                          "routing:read", "routing:propose")

@@ -122,6 +122,14 @@ class AgentAuditOutcome(StrEnum):
     ERROR = "ERROR"       # tool was allowed but the request failed (4xx validation, 5xx)
 
 
+class RoutingPolicyStatus(StrEnum):
+    """Gateway weights (Alembic 0004). Exactly one row is ACTIVE; proposals wait for a human."""
+    PROPOSED = "PROPOSED"     # suggested by an admin or an agent, not routing anything yet
+    ACTIVE = "ACTIVE"         # the weights route_payment uses now
+    SUPERSEDED = "SUPERSEDED" # was ACTIVE, replaced by a later version
+    REJECTED = "REJECTED"     # a human declined the proposal
+
+
 def pg_enum(py_enum: type[StrEnum]) -> ENUM:
     """Bind to the existing PG type named after the Prisma enum (e.g. "PaymentStatus")."""
     return ENUM(
