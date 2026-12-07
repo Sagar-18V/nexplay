@@ -90,3 +90,23 @@ def test_admin_run_reads_live_data_and_can_only_propose(service, live):
                                headers={"Authorization": f"Bearer {live['admin']}"}).json()["data"]
         assert p["status"] == "PROPOSED" and p["agentKeyId"] == live["key"]["id"]
         assert p["basedOnVersion"] == before["version"]
+
+
+def test_copilot_answers_from_the_merchants_own_live_data(service, live):
+    c, alpha = live["client"], live["alpha"]
+    intents = c.get("/v1/payments/intents?limit=50", headers={"Authorization": f"Bearer {alpha}"}).json()["data"]
+    target = intents[0]
+    r = service.post("/v1/copilot/ask", json={"question": f"What happened to payment {target['id']}?"},
+                     headers={"Authorization": f"Bearer {alpha}"})
+    assert r.status_code == 200, r.text
+    out = r.json()["data"]
+    assert out["toolCalls"][0]["tool"] == "get_payment" and out["toolCalls"][0]["ok"] is True
+    assert target["id"] in out["answer"] and target["status"] in out["answer"]
+
+    # Another merchant asking about alpha's payment gets nothing: the tool runs with THEIR token.
+    beta = _login(c, "beta@nexpay.test")
+    r = service.post("/v1/copilot/ask", json={"question": f"What happened to payment {target['id']}?"},
+                     headers={"Authorization": f"Bearer {beta}"})
+    out = r.json()["data"]
+    assert out["toolCalls"][0]["ok"] is False and "404" in out["toolCalls"][0]["error"]
+    assert target["id"] not in (out["answer"] or "")

@@ -133,13 +133,14 @@ services:
     image: ollama/ollama:latest
     environment:
       OLLAMA_HOST: ollama:11434
-    entrypoint: ["ollama", "pull", "${OLLAMA_MODEL:-llama3.1:8b}"]
+    # The chat model and the embedding model the copilot's knowledge search uses.
+    entrypoint: ["sh", "-c", "ollama pull ${OLLAMA_MODEL:-llama3.1:8b} && ollama pull ${OLLAMA_EMBED_MODEL:-nomic-embed-text}"]
     depends_on:
       ollama:
         condition: service_healthy
     restart: "no"
 
-  # AI service: routing-policy agent (+ copilot later). Provider/model come from
+  # AI service: routing-policy agent + payments copilot. Provider/model come from
   # ai-service/.env (default: Ollama). It needs an ADMIN-minted agent key with
   # routing:read + routing:propose in NEXPAY_AGENT_KEY. Proposals still need a human.
   ai-service:
@@ -152,6 +153,7 @@ services:
       NEXPAY_API_URL: http://gateway:8080
       REDIS_URL: redis://redis:6379/2
       OLLAMA_URL: http://ollama:11434
+      CORS_ORIGINS: ${AI_CORS_ORIGINS:-http://localhost:5173}
     ports:
       - "127.0.0.1:8100:8100"
     healthcheck:

@@ -8,6 +8,7 @@ import Transactions from './pages/Transactions'
 import Routing from './pages/Routing'
 import Reconciliation from './pages/Reconciliation'
 import IntentDetail from './pages/IntentDetail'
+import Copilot from './pages/Copilot'
 
 function PrivateRoute({ children, roles }) {
   const { merchant, loading } = useAuth()
@@ -43,6 +44,7 @@ export default function App() {
           <Route path="/transactions/:id" element={<PrivateRoute><IntentDetail /></PrivateRoute>} />
           <Route path="/routing" element={<PrivateRoute><Routing /></PrivateRoute>} />
           <Route path="/reconciliation" element={<PrivateRoute><Reconciliation /></PrivateRoute>} />
+          <Route path="/copilot" element={<PrivateRoute><Copilot /></PrivateRoute>} />
           <Route path="*" element={<Navigate to="/dashboard" />} />
         </Routes>
       </BrowserRouter>

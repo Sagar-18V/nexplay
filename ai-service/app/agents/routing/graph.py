@@ -48,7 +48,7 @@ class RoutingState(TypedDict, total=False):
     attempts: list[dict]      # one record per LLM call: answer summary, violations, cached, ms
     grid: dict | None
     answer: dict | None
-    outcome: str              # proposed | dry_run | no_change | insufficient_data | blocked | error
+    outcome: str              # proposed | already_decided | dry_run | no_change | insufficient_data | blocked | error
     detail: str
     proposal: dict | None
 
@@ -108,6 +108,10 @@ def build_routing_graph(llm: LLM, nexpay: NexPayAgent, limits: RoutingLimits):
             proposal = await nexpay.propose_routing(weights=weights, rationale=rationale, idempotency_key=key)
         except NexPayError as exc:
             return {"outcome": "error", "detail": f"NexPay refused the proposal: {exc.message}"}
+        if proposal.get("replayed") and proposal.get("status") != "PROPOSED":
+            # Same base version + same weights as a proposal a human already decided on.
+            return {"outcome": "already_decided", "proposal": proposal,
+                    "detail": f"an identical proposal was already {proposal.get('status')}; not re-filed"}
         return {"outcome": "proposed", "proposal": proposal,
                 "detail": "submitted; an ADMIN must approve it before routing changes"}
 

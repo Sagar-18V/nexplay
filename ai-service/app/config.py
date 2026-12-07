@@ -29,6 +29,17 @@ class Settings(BaseSettings):
     openai_api_key: str | None = None
     anthropic_effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
 
+    # ---- embeddings (copilot RAG). auto: same family as the LLM; Claude has no embeddings
+    # endpoint, so anthropic/fake use the local hash embedder.
+    embed_provider: Literal["auto", "ollama", "openai", "hash"] = "auto"
+    embed_model: str | None = None
+    embed_cache_ttl_s: int = 7 * 24 * 3600
+
+    # ---- copilot
+    copilot_data_ttl_s: int = 15           # per-merchant tool results (a payment, a list)
+    copilot_rate_limit_per_min: int = 20   # questions per merchant per minute
+    cors_origins: str = "http://localhost:5173"   # comma-separated; the dashboard's origin
+
     # ---- cache (Redis if REDIS_URL is set, else in-process)
     redis_url: str | None = None
     cache_prefix: str = "ai:"
@@ -48,6 +59,17 @@ class Settings(BaseSettings):
     routing_max_llm_attempts: int = 3      # first try + retries with guardrail feedback
     routing_agent_interval_s: int = 0      # >0: run on a timer (proposals only; humans approve)
     routing_window_minutes: int = 60
+
+    @property
+    def embed_backend(self) -> str:
+        if self.embed_provider != "auto":
+            return self.embed_provider
+        return self.llm_provider if self.llm_provider in ("ollama", "openai") else "hash"
+
+    @property
+    def embedding_model(self) -> str:
+        return self.embed_model or {"ollama": "nomic-embed-text", "openai": "text-embedding-3-small",
+                                    "hash": "hash-512-v2"}[self.embed_backend]
 
     @property
     def model(self) -> str:

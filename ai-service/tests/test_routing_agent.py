@@ -159,3 +159,13 @@ def test_prompt_carries_the_data_and_the_rules(payments, nexpay):
     assert data["limits"] == {"maxStep": 10, "minSamples": 30, "healthySuccessRate": 0.9}
     assert data["methods"]["CARD"]["totalAttempts"] == 142
     assert "human" in call["system"]
+
+
+def test_a_rejected_identical_proposal_is_not_reported_as_new(payments, nexpay):
+    first = run(fake_llm(), nexpay)
+    key = next(iter(payments.proposals))
+    payments.proposals[key]["status"] = "REJECTED"          # a human said no
+    nexpay.cache = Cache(MemoryBackend(), "fresh:")
+    second = run(fake_llm(), nexpay)
+    assert first["outcome"] == "proposed"
+    assert second["outcome"] == "already_decided" and "REJECTED" in second["detail"]
