@@ -1,0 +1,1 @@
+"""NexPay MCP server."""
